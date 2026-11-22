@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Takenlijst</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Takenlijst</h1>
+    <form id="task-form" novalidate>
+      <label for="description">Taakomschrijving</label>
+      <div class="entry">
+        <input id="description" name="description" required>
+        <button type="submit">Toevoegen</button>
+      </div>
+      <p id="input-error" role="alert" hidden></p>
+    </form>
+    <p id="storage-error" role="alert" hidden></p>
+    <p id="empty">Er zijn nog geen taken.</p>
+    <ul id="tasks" aria-label="Taken" hidden></ul>
+  </main>
+</body>
+</html>
