@@ -12,5 +12,17 @@
 
 ## 3. Integratie en acceptatie op Samsung
 
-- [ ] 3.1 Draai de bestaande en nieuwe browsertests samen met `node tests/browser.mjs` tegen de lokale app. Controleer dat bestaande taakhandelingen en opslagfoutscenario’s in de nieuwe versie blijven slagen.
-- [ ] 3.2 Doorloop op een echte Samsung in staande stand de vijf stappen uit het acceptatiescenario in de deltaspecificatie voor takenbeheer. Sluit de browser bij stap 3 volledig en heropen dezelfde URL in hetzelfde profiel. Leg toestel, browser, test-URL en resultaat per stap vast.
+- [x] 3.1 Draai de bestaande en nieuwe browsertests samen met `node tests/browser.mjs` tegen de lokale app. Controleer dat bestaande taakhandelingen en opslagfoutscenario’s in de nieuwe versie blijven slagen.
+- [x] 3.2 Doorloop op een echte Samsung in staande stand de vijf stappen uit het acceptatiescenario in de deltaspecificatie voor takenbeheer. Sluit de browser bij stap 3 volledig en heropen dezelfde URL in hetzelfde profiel. Leg toestel, browser, test-URL en resultaat per stap vast.
+
+### Verificatieresultaten
+
+- **3.1 · 29 november 2026.** De volledige Edge-browsertestset op commit `ffd01d7` slaagde met exitcode 0, inclusief bestaande taakhandelingen en opslagfouten, de nieuwe volgordevoorkeur en herstel na volledige browserherstart.
+
+**3.2 · Gebruikersacceptatie.** De gebruiker heeft de [Cloudflare Pages-preview](https://kies-taakvolgorde.sdd-leerproject.pages.dev/) van commit `ffd01d7` getest op een Samsung Galaxy A52s in Chrome, in staande stand. De gebruiker accepteert de wijziging en bevestigt dat alle vijf stappen de verwachte uitkomst gaven.
+
+1. Na toevoegen van A, B en C en afvinken van B toonde Invoegvolgorde A, B, C.
+2. Na kiezen van Open taken eerst toonde de lijst A, C, B.
+3. Na het wegvegen van Chrome en heropenen van dezelfde preview-URL in hetzelfde profiel bleef Open taken eerst geselecteerd. De lijst toonde A, C, B met B afgevinkt.
+4. Na terugzetten van B naar onvoltooid toonde de lijst direct A, B, C.
+5. Na afvinken van A toonde de lijst B, C, A. Na terugschakelen naar Invoegvolgorde toonde de lijst A, B, C met A nog afgevinkt.
