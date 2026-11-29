@@ -3,10 +3,14 @@ const description = document.querySelector('#description');
 const error = document.querySelector('#input-error');
 const storageError = document.querySelector('#storage-error');
 const addButton = form.querySelector('button[type=submit]');
+const taskOrder = document.querySelector('#task-order');
+const taskOrderError = document.querySelector('#task-order-error');
 const list = document.querySelector('#tasks');
 const empty = document.querySelector('#empty');
 const storageKey = 'takenlijst:v1';
+const taskOrderKey = 'takenlijst:volgorde';
 let tasks = new Map();
+let displayOrder = 'insertion';
 let loadFailed = false;
 let nextTaskId = 1;
 
@@ -31,6 +35,7 @@ function loadTasks() {
     loadFailed = true;
     description.disabled = true;
     addButton.disabled = true;
+    taskOrder.disabled = true;
     storageError.textContent = 'Laden is mislukt. Open de app opnieuw om het nog eens te proberen.';
     storageError.hidden = false;
   }
@@ -50,12 +55,34 @@ function saveTasks(nextTasks) {
   return true;
 }
 
+function loadTaskOrder() {
+  if (!loadFailed) {
+    try {
+      if (localStorage.getItem(taskOrderKey) === 'open-first') displayOrder = 'open-first';
+    } catch {
+      // De taken blijven beschikbaar in invoegvolgorde.
+    }
+  }
+  taskOrder.value = displayOrder;
+}
+
+function tasksInDisplayOrder() {
+  if (displayOrder !== 'open-first') return tasks.values();
+
+  const open = [];
+  const completed = [];
+  for (const task of tasks.values()) {
+    (task.completed ? completed : open).push(task);
+  }
+  return open.concat(completed);
+}
+
 function renderTasks() {
   list.replaceChildren();
   list.hidden = tasks.size === 0;
   empty.hidden = loadFailed || tasks.size !== 0;
 
-  for (const task of tasks.values()) {
+  for (const task of tasksInDisplayOrder()) {
     const row = document.createElement('li');
     const label = document.createElement('label');
     const checkTarget = document.createElement('span');
@@ -70,7 +97,15 @@ function renderTasks() {
       const current = tasks.get(task.id);
       const nextTasks = new Map(tasks);
       nextTasks.set(task.id, { ...current, completed: checkbox.checked });
-      if (!saveTasks(nextTasks)) checkbox.checked = current.completed;
+      if (!saveTasks(nextTasks)) {
+        checkbox.checked = current.completed;
+        return;
+      }
+      if (displayOrder === 'open-first') {
+        const hadFocus = document.activeElement === checkbox;
+        renderTasks();
+        if (hadFocus) list.querySelector(`li[data-id="${task.id}"] input`).focus();
+      }
     });
     text.textContent = task.description;
     checkTarget.append(checkbox);
@@ -108,6 +143,24 @@ function clearInputError() {
 }
 
 description.addEventListener('input', clearInputError);
+taskOrder.addEventListener('change', () => {
+  if (loadFailed) {
+    taskOrder.value = displayOrder;
+    return;
+  }
+  const nextOrder = taskOrder.value;
+  try {
+    localStorage.setItem(taskOrderKey, nextOrder);
+  } catch {
+    taskOrder.value = displayOrder;
+    taskOrderError.textContent = 'De voorkeur voor taakvolgorde is niet opgeslagen.';
+    taskOrderError.hidden = false;
+    return;
+  }
+  displayOrder = nextOrder;
+  taskOrderError.hidden = true;
+  renderTasks();
+});
 
 form.addEventListener('submit', (event) => {
   event.preventDefault();
@@ -135,4 +188,5 @@ form.addEventListener('submit', (event) => {
 });
 
 loadTasks();
+loadTaskOrder();
 renderTasks();

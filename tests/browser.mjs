@@ -16,6 +16,7 @@ let edge;
 let launchError;
 let socket;
 const storageKey = 'takenlijst:v1';
+const taskOrderKey = 'takenlijst:volgorde';
 
 async function findPage() {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -105,15 +106,22 @@ function browserActions(doc) {
       row.querySelector('.task-description').textContent,
       row.querySelector('input').checked,
     ]);
-    return { doc, add, toggle, remove, tasks };
+    const order = doc.querySelector('#task-order');
+    const chooseOrder = (value) => {
+      order.value = value;
+      order.dispatchEvent(new doc.defaultView.Event('change'));
+    };
+    return { doc, add, toggle, remove, tasks, order, chooseOrder };
 }
 
-function instrumentStorage(fault) {
+function instrumentStorage(fault, orderKey) {
   const storage = Storage.prototype;
   const getItem = storage.getItem;
   window.storageCalls = [];
   storage.getItem = function (key) {
-    if (fault === 'read-denied') throw new DOMException('Leestoegang geweigerd', 'SecurityError');
+    if (fault === 'read-denied' || (fault === 'order-read-denied' && key === orderKey)) {
+      throw new DOMException('Leestoegang geweigerd', 'SecurityError');
+    }
     return getItem.call(this, key);
   };
   for (const method of ['setItem', 'removeItem', 'clear']) {
@@ -121,7 +129,9 @@ function instrumentStorage(fault) {
     storage[method] = function (...args) {
       window.storageCalls.push(method);
       if (fault === 'quota') throw new DOMException('Opslag vol', 'QuotaExceededError');
-      if (fault === 'write-denied') throw new DOMException('Schrijftoegang geweigerd', 'SecurityError');
+      if (fault === 'write-denied' || (fault === 'order-write-denied' && args[0] === orderKey)) {
+        throw new DOMException('Schrijftoegang geweigerd', 'SecurityError');
+      }
       return original.apply(this, args);
     };
   }
@@ -130,9 +140,11 @@ function instrumentStorage(fault) {
 async function check(name, run, expected, inputValue = null) {
   const result = await evaluate(`(async () => {
     const key = ${JSON.stringify(storageKey)};
+    const orderKey = ${JSON.stringify(taskOrderKey)};
     const actions = ${browserActions};
     document.querySelector('#test-frame')?.remove();
     localStorage.removeItem(key);
+    localStorage.removeItem(orderKey);
     let frame;
     async function open(fault) {
       frame?.remove();
@@ -140,7 +152,8 @@ async function check(name, run, expected, inputValue = null) {
       frame.id = 'test-frame';
       if (fault) {
         const html = await (await fetch('/')).text();
-        const script = '(' + ${JSON.stringify(instrumentStorage.toString())} + ')(' + JSON.stringify(fault) + ');';
+        const script = '(' + ${JSON.stringify(instrumentStorage.toString())} + ')(' +
+          JSON.stringify(fault) + ',' + JSON.stringify(orderKey) + ');';
         frame.srcdoc = html.replace('</head>', '<script>' + script + '</script></head>');
       } else {
         frame.src = '/';
@@ -157,7 +170,7 @@ async function check(name, run, expected, inputValue = null) {
       return actions(frame.contentDocument);
     }
     return (${run})({
-      ...await open(), open, reload, key, inputValue: ${JSON.stringify(inputValue)},
+      ...await open(), open, reload, key, orderKey, inputValue: ${JSON.stringify(inputValue)},
     });
   })()`);
   assert.deepEqual(result, expected, name);
@@ -171,6 +184,7 @@ async function checkInterface(width, touch) {
   await browserCommand('Emulation.setTouchEmulationEnabled', { enabled: touch });
   await evaluate(`(async () => {
     localStorage.removeItem(${JSON.stringify(storageKey)});
+    localStorage.removeItem(${JSON.stringify(taskOrderKey)});
     const frame = document.createElement('iframe');
     frame.id = 'interface-frame';
     frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0';
@@ -222,6 +236,26 @@ async function checkInterface(width, touch) {
     await key('Tab', 'Tab', 9);
   }
   assert.equal(await inFrame((doc) => doc.activeElement.id), 'description');
+  assert.deepEqual(await inFrame((doc) => {
+    const order = doc.querySelector('#task-order');
+    return {
+      label: order.labels[0].textContent,
+      selected: order.selectedOptions[0].textContent,
+      options: [...order.options].map((option) => option.textContent),
+      reachable: order.getBoundingClientRect().height >= 44,
+    };
+  }), {
+    label: 'Taakvolgorde',
+    selected: 'Invoegvolgorde',
+    options: ['Invoegvolgorde', 'Open taken eerst'],
+    reachable: true,
+  });
+  if (touch) {
+    await tap('#task-order');
+    assert.equal(await inFrame((doc) => doc.activeElement.id), 'task-order');
+    await key('Escape', 'Escape', 27);
+    await tap('#description');
+  }
   const short = 'Lezen';
   const long = 'Een lange taakomschrijving met meerdere woorden en een lang woord: ' + 'Wandelroute'.repeat(20);
   await addText(short);
@@ -257,6 +291,12 @@ async function checkInterface(width, touch) {
   if (touch) await tap('li:first-child .task-check', true);
   else {
     await key('Tab', 'Tab', 9);
+    await key('Tab', 'Tab', 9);
+    assert.equal(await inFrame((doc) => doc.activeElement.id), 'task-order');
+    await key('ArrowDown', 'ArrowDown', 40);
+    assert.equal(await inFrame((doc) => doc.activeElement.selectedOptions[0].textContent), 'Open taken eerst');
+    await key('ArrowUp', 'ArrowUp', 38);
+    assert.equal(await inFrame((doc) => doc.activeElement.selectedOptions[0].textContent), 'Invoegvolgorde');
     await key('Tab', 'Tab', 9);
     assert.equal(await inFrame((doc) => doc.activeElement.type), 'checkbox');
     await key(' ', 'Space', 32);
@@ -318,6 +358,85 @@ try {
     return tasks();
   }, [['Boodschappen doen', false]]);
 
+  await check('Taakvolgorde, taakhandelingen en focus bij herordenen', ({ doc, add, tasks, toggle, remove, key, chooseOrder }) => {
+    for (const name of ['A', 'B', 'C', 'D']) add(name);
+    toggle(2);
+    toggle(0);
+    const insertion = tasks();
+    const saved = localStorage.getItem(key);
+    chooseOrder('open-first');
+    const grouped = tasks();
+    const storageUnchanged = localStorage.getItem(key) === saved;
+    const checkbox = doc.querySelector('#tasks li:last-child input');
+    checkbox.focus();
+    const taskId = checkbox.closest('li').dataset.id;
+    checkbox.click();
+    const afterToggle = tasks();
+    const focusKept = doc.activeElement.matches('#tasks input') &&
+      doc.activeElement.closest('li').dataset.id === taskId;
+    add('E');
+    const afterAdd = tasks();
+    remove(0);
+    const afterRemove = tasks();
+    chooseOrder('insertion');
+    return { insertion, grouped, storageUnchanged, afterToggle, focusKept, afterAdd, afterRemove, restored: tasks() };
+  }, {
+    insertion: [['A', true], ['B', false], ['C', true], ['D', false]],
+    grouped: [['B', false], ['D', false], ['A', true], ['C', true]],
+    storageUnchanged: true,
+    afterToggle: [['B', false], ['C', false], ['D', false], ['A', true]],
+    focusKept: true,
+    afterAdd: [['B', false], ['C', false], ['D', false], ['E', false], ['A', true]],
+    afterRemove: [['C', false], ['D', false], ['E', false], ['A', true]],
+    restored: [['A', true], ['C', false], ['D', false], ['E', false]],
+  });
+
+  const insertion = [['A', false], ['B', true], ['C', false]];
+  const grouped = [['A', false], ['C', false], ['B', true]];
+  const savedTasks = '  [{"id":8,"description":"A","completed":false},{"id":3,"description":"B","completed":true},{"id":1,"description":"C","completed":false}]  ';
+
+  await check('Bestaande taken en beide voorkeuren na herladen', async ({ open, reload, key, orderKey, inputValue }) => {
+    localStorage.setItem(key, inputValue);
+    const first = await open();
+    const initial = [first.order.value, first.tasks(), localStorage.getItem(orderKey)];
+    first.chooseOrder('open-first');
+    const second = await reload();
+    const afterReload = [second.order.value, second.tasks(), localStorage.getItem(orderKey)];
+    second.chooseOrder('insertion');
+    const third = await reload();
+    return [initial, afterReload, [third.order.value, third.tasks(), localStorage.getItem(orderKey)],
+      localStorage.getItem(key) === inputValue];
+  }, [['insertion', insertion, null], ['open-first', grouped, 'open-first'],
+    ['insertion', insertion, 'insertion'], true], savedTasks);
+
+  for (const fault of ['invalid-order', 'order-read-denied']) {
+    await check(`Terugval bij ongeldige of onleesbare voorkeur: ${fault}`, async ({ open, key, orderKey, inputValue }) => {
+      const [fault, saved] = inputValue;
+      localStorage.setItem(key, saved);
+      localStorage.setItem(orderKey, fault === 'invalid-order' ? 'unknown' : 'open-first');
+      const { doc, order, tasks, toggle, add, remove } = await open(fault);
+      const initial = [order.selectedOptions[0].textContent, tasks(),
+        [...doc.querySelectorAll('[role=alert]')].every((alert) => alert.hidden)];
+      toggle(1);
+      const afterToggle = tasks();
+      add('D');
+      remove(0);
+      return [initial, afterToggle, tasks()];
+    }, [['Invoegvolgorde', insertion, true], [['A', false], ['B', false], ['C', false]],
+      [['B', false], ['C', false], ['D', false]]], [fault, savedTasks]);
+  }
+
+  await check('Schrijffout van alleen de voorkeur behoudt selectie en taken', async ({ open, key, orderKey, inputValue }) => {
+    localStorage.setItem(key, inputValue);
+    localStorage.setItem(orderKey, 'insertion');
+    const { doc, order, chooseOrder, tasks } = await open('order-write-denied');
+    chooseOrder('open-first');
+    const message = doc.querySelector('#task-order-error');
+    return [order.value, tasks(), !message.hidden && message.textContent.includes('niet opgeslagen'),
+      doc.querySelector('#storage-error').hidden, localStorage.getItem(key) === inputValue,
+      localStorage.getItem(orderKey)];
+  }, ['insertion', insertion, true, true, true, 'insertion'], savedTasks);
+
   await check('Leesbare opslag zonder lijst laat de eerste taak toe', ({ doc, add, tasks, key }) => {
     const initial = [localStorage.getItem(key), !doc.querySelector('#empty').hidden];
     add('Lezen');
@@ -325,23 +444,25 @@ try {
   }, [[null, true], [['Lezen', false]]]);
 
   for (const fault of ['corrupt', 'read-denied']) {
-    await check(`Laadfout zonder opslagwijziging: ${fault}`, async ({ open, key, inputValue }) => {
+    await check(`Laadfout zonder opslagwijziging: ${fault}`, async ({ open, key, orderKey, inputValue }) => {
       const raw = inputValue === 'corrupt'
         ? '  [{ "id": 1, invalid }]  '
         : '  [{"id":1,"description":"Lezen","completed":true}]  ';
       localStorage.setItem(key, raw);
-      const { doc, add, tasks } = await open(inputValue);
+      localStorage.setItem(orderKey, 'insertion');
+      const { doc, add, tasks, order, chooseOrder } = await open(inputValue);
       const message = doc.querySelector('#storage-error');
       const afterLoad = localStorage.getItem(key);
       const disabled = doc.querySelector('#description').disabled &&
-        doc.querySelector('button[type=submit]').disabled && tasks().length === 0;
+        doc.querySelector('button[type=submit]').disabled && order.disabled && tasks().length === 0;
       add('Boodschappen doen');
       doc.querySelector('form').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
+      chooseOrder('open-first');
       const afterAdd = localStorage.getItem(key);
       return {
         message: !message.hidden && message.textContent.includes('Laden is mislukt'),
         disabled, tasks: tasks(), calls: doc.defaultView.storageCalls,
-        unchanged: afterLoad === raw && afterAdd === raw,
+        unchanged: afterLoad === raw && afterAdd === raw && localStorage.getItem(orderKey) === 'insertion',
       };
     }, { message: true, disabled: true, tasks: [], calls: [], unchanged: true }, fault);
   }
@@ -538,6 +659,21 @@ try {
     ['Lezen', true], ['Wandelen', false],
   ]);
   console.log('OK Omschrijvingen, statussen en verwijdering na volledige Edge-herstart');
+
+  await check('Voorkeur voorbereiden voor een browserherstart', ({ add, toggle, chooseOrder, tasks }) => {
+    add('A');
+    add('B');
+    add('C');
+    toggle(1);
+    chooseOrder('open-first');
+    return tasks();
+  }, grouped);
+  await restartBrowser();
+  assert.deepEqual(await evaluate(`(() => {
+    const { order, tasks } = (${browserActions})(document);
+    return [order.value, tasks()];
+  })()`), ['open-first', grouped]);
+  console.log('OK Volgordevoorkeur en taken na volledige Edge-herstart');
 
   await check('Lege lijst voorbereiden voor een browserherstart', ({ add, remove, tasks }) => {
     add('Lezen');

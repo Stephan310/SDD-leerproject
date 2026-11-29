@@ -43,8 +43,27 @@ button {
   cursor: pointer;
 }
 
-#input-error {
+#input-error, #task-order-error {
   color: #9c2332;
+}
+
+.task-order {
+  display: grid;
+  justify-items: start;
+  gap: .25rem;
+  margin-top: 1rem;
+}
+
+#task-order {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 44px;
+  padding: .4rem .6rem;
+  border: 1px solid #65758a;
+  border-radius: .35rem;
+  background: white;
+  color: inherit;
+  font: inherit;
 }
 
 #tasks {
