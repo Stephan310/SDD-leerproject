@@ -13,4 +13,12 @@
 ## 3. Integratie en Samsung-acceptatie
 
 - [x] 3.1 Draai de bestaande en nieuwe controles met `node tests/browser.mjs`. Controleer ook toevoegen, afvinken, verwijderen en wisselen van taakvolgorde rond het bewerken.
-- [ ] 3.2 Test op een echte Samsung in staande stand. Bewerk een open en een voltooide taak, controleer met geopend schermtoetsenbord of Opslaan en Annuleren bereikbaar blijven zonder horizontaal scrollen, en doorloop opslaan, annuleren en lege invoer. Herlaad en heropen dezelfde URL in hetzelfde browserprofiel om de opgeslagen omschrijving te bevestigen. Leg toestel, browser, test-URL en resultaten vast.
+- [x] 3.2 Test op een echte Samsung in staande stand. Bewerk een open en een voltooide taak, controleer met geopend schermtoetsenbord of Opslaan en Annuleren bereikbaar blijven zonder horizontaal scrollen, en doorloop opslaan, annuleren en lege invoer. Herlaad en heropen dezelfde URL in hetzelfde browserprofiel om de opgeslagen omschrijving te bevestigen. Leg toestel, browser, test-URL en resultaten vast.
+
+### Verificatieresultaat 3.2
+
+De gebruiker accepteert de wijziging na een praktijktest op een Samsung Galaxy A52s in Chrome, in staande stand, op de [Cloudflare-preview](https://test.sdd-leerproject.pages.dev/) van commit `3e2729b`.
+
+1. De omschrijving van een open taak kon worden gewijzigd en opgeslagen. Met het schermtoetsenbord open waren Opslaan en Annuleren bereikbaar zonder horizontaal scrollen.
+2. Bij een voltooide taak bleven na Annuleren de oorspronkelijke tekst en voltooidstatus behouden. Bij Opslaan met een leeg veld bleef het veld open met de melding ‘Vul een taakomschrijving in.’
+3. De opgeslagen omschrijving bleef zichtbaar na herladen en na het sluiten en heropenen van Chrome op dezelfde preview-URL in hetzelfde browserprofiel.
