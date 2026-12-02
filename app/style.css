@@ -43,7 +43,7 @@ button {
   cursor: pointer;
 }
 
-#input-error, #task-order-error {
+#input-error, #task-order-error, #edit-task-error {
   color: #9c2332;
 }
 
@@ -73,7 +73,7 @@ button {
 
 #tasks li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 44px;
+  grid-template-columns: minmax(0, 1fr) 44px 44px;
   align-items: start;
   gap: .5rem;
   margin-block: .6rem;
@@ -87,7 +87,7 @@ button {
   cursor: pointer;
 }
 
-.task-check, .task-remove {
+.task-check, .task-edit, .task-remove {
   box-sizing: border-box;
   display: grid;
   place-items: center;
@@ -112,19 +112,56 @@ button {
   text-decoration: line-through;
 }
 
-.task-remove {
+.task-edit, .task-remove {
   padding: 0;
   background: transparent;
   color: #254a71;
 }
 
-.task-remove:hover {
+.task-edit:not(:disabled):hover, .task-remove:hover {
   background: #e4ecf5;
 }
 
-.task-check input:focus-visible, .task-remove:focus-visible {
+.task-check input:focus-visible, .task-edit:focus-visible, .task-remove:focus-visible {
   outline: 2px solid #254a71;
   outline-offset: 2px;
+}
+
+.task-edit:disabled, .task-editor button:disabled {
+  cursor: default;
+  opacity: .55;
+}
+
+.pencil-icon {
+  display: block;
+  width: 1rem;
+  height: .35rem;
+  background: currentColor;
+  clip-path: polygon(0 50%, 24% 0, 100% 0, 100% 100%, 24% 100%);
+  transform: rotate(-45deg);
+}
+
+.task-editor {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: .5rem;
+}
+
+.task-editor input {
+  min-width: 0;
+  padding: .4rem .6rem;
+  border: 1px solid #65758a;
+  border-radius: .35rem;
+}
+
+.task-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.task-editor-actions button {
+  min-height: 44px;
 }
 
 .trash-icon {

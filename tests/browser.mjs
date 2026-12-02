@@ -24,7 +24,7 @@ async function findPage() {
     if (edge.exitCode !== null) throw new Error(`Browser stopped: ${edge.exitCode}`);
     const file = await readFile(portFile, 'utf8')
       .catch((error) => {
-        if (error.code !== 'ENOENT') throw error;
+        if (!['ENOENT', 'EBUSY'].includes(error.code)) throw error;
         return '';
       });
     if (file) {
@@ -42,7 +42,7 @@ let commandId = 0;
 async function browserCommand(method, params) {
   const id = ++commandId;
   const answer = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error(`Geen browserantwoord op opdracht ${id} (socket ${socket.readyState}, browser ${edge.exitCode}).`)), 5000);
+    const timeout = setTimeout(() => reject(new Error(`Geen browserantwoord op opdracht ${id} (socket ${socket.readyState}, browser ${edge.exitCode}).`)), 15000);
     function receive({ data }) {
       const message = JSON.parse(data);
       if (message.id !== id) return;
@@ -85,7 +85,7 @@ async function openBrowser() {
 }
 
 async function restartBrowser() {
-  const closed = once(edge, 'exit', { signal: AbortSignal.timeout(10000) });
+  const closed = once(edge, 'exit', { signal: AbortSignal.timeout(30000) });
   socket.send(JSON.stringify({ id: ++commandId, method: 'Browser.close' }));
   await closed;
   assert.equal(edge.exitCode, 0);
@@ -101,7 +101,7 @@ function browserActions(doc) {
       doc.querySelector('button[type=submit]').click();
     };
     const toggle = (index) => doc.querySelectorAll('#tasks input[type=checkbox]')[index].click();
-    const remove = (index) => doc.querySelectorAll('#tasks li button')[index].click();
+    const remove = (index) => doc.querySelectorAll('#tasks .task-remove')[index].click();
     const tasks = () => Array.from(doc.querySelectorAll('#tasks li'), (row) => [
       row.querySelector('.task-description').textContent,
       row.querySelector('input').checked,
@@ -273,7 +273,7 @@ async function checkInterface(width, touch) {
         right: rect('.trash-icon').right,
         descriptionHeight: rect('.task-description').height,
         checkbox: hit('input'), checkTarget: hit('.task-check'), remove: hit('.task-remove'),
-        name: row.querySelector('button').getAttribute('aria-label'),
+        name: row.querySelector('.task-remove').getAttribute('aria-label'),
       };
     }),
   }));
@@ -312,6 +312,7 @@ async function checkInterface(width, touch) {
   if (touch) await tap('li:first-child .task-remove', true);
   else {
     await key('Tab', 'Tab', 9);
+    await key('Tab', 'Tab', 9);
     assert.equal(await inFrame((doc) => doc.activeElement.getAttribute('aria-label')), 'Taak verwijderen');
     await key('Enter', 'Enter', 13);
   }
@@ -333,6 +334,79 @@ async function checkInterface(width, touch) {
     return [text.textContent, text.childElementCount];
   }), [markup, 0]);
   console.log(`OK Markup letterlijk weergegeven bij ${width} CSS-pixels`);
+
+  await addText(long);
+  const beforeEdit = await inFrame((doc, key) => {
+    doc.querySelector('#tasks li:last-child input[type=checkbox]').click();
+    const view = doc.defaultView;
+    view.editStorageCalls = [];
+    for (const method of ['setItem', 'removeItem', 'clear']) {
+      const original = view.Storage.prototype[method];
+      view.Storage.prototype[method] = function (...args) {
+        view.editStorageCalls.push(method);
+        return original.apply(this, args);
+      };
+    }
+    return view.localStorage.getItem(key);
+  }, storageKey);
+  assert.deepEqual(await inFrame((doc) => [...doc.querySelectorAll('.task-edit')].map((button) => [
+    button.getAttribute('aria-label'), button.nextElementSibling.className, button.disabled,
+  ])), [['Taak bewerken', 'task-remove', false], ['Taak bewerken', 'task-remove', false]]);
+  if (touch) await tap('#tasks li:first-child .task-edit');
+  else {
+    for (let step = 0; step < 4; step++) await key('Tab', 'Tab', 9);
+    assert.equal(await inFrame((doc) => doc.activeElement.className), 'task-edit');
+    await key('Enter', 'Enter', 13);
+  }
+  const draftField = () => inFrame((doc) => doc.querySelector('#edit-task-description').value);
+  assert.equal(await inFrame((doc) => doc.activeElement.id), 'edit-task-description');
+  assert.equal(await draftField(), markup);
+  await key('a', 'KeyA', 65, 2);
+  await browserCommand('Input.insertText', { text: 'Concept voor A' });
+  assert.equal(await draftField(), 'Concept voor A');
+  assert.equal(await inFrame((doc) => doc.querySelector('#tasks li:last-child .task-edit').disabled), true);
+  if (touch) await tap('#tasks li:last-child .task-edit');
+  else await inFrame((doc) => doc.querySelector('#tasks li:last-child .task-edit').click());
+  assert.equal(await draftField(), 'Concept voor A');
+  assert.equal(await inFrame((doc) => doc.querySelectorAll('#tasks .task-editor').length), 1);
+  if (touch) await tap('.task-editor button[type=button]');
+  else {
+    await key('Tab', 'Tab', 9);
+    assert.equal(await inFrame((doc) => doc.activeElement.textContent), 'Opslaan');
+    await key('Tab', 'Tab', 9);
+    assert.equal(await inFrame((doc) => doc.activeElement.textContent), 'Annuleren');
+    await key('Enter', 'Enter', 13);
+  }
+  assert.equal(await inFrame((doc) => doc.activeElement.matches('#tasks li:first-child .task-edit')), true);
+  assert.deepEqual((await rows())[0], { text: markup, checked: false, struck: false });
+  assert.equal(await inFrame((doc, key) => doc.defaultView.localStorage.getItem(key), storageKey), beforeEdit);
+  assert.deepEqual(await inFrame((doc) => doc.defaultView.editStorageCalls), []);
+
+  if (touch) await tap('#tasks li:last-child .task-edit');
+  else {
+    for (let step = 0; step < 3; step++) await key('Tab', 'Tab', 9);
+    assert.equal(await inFrame((doc) => doc.activeElement.matches('#tasks li:last-child .task-edit')), true);
+    await key('Enter', 'Enter', 13);
+  }
+  assert.equal(await draftField(), long);
+  assert.equal(await inFrame((doc) => doc.querySelector('#tasks li:last-child .task-editor') !== null), true);
+  assert.deepEqual(await inFrame((doc) => [...doc.querySelectorAll('.task-editor-actions button')].map((button) => {
+    const rect = button.getBoundingClientRect();
+    const hit = doc.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return [button.textContent, rect.height >= 44, rect.left >= 0 && rect.right <= doc.documentElement.clientWidth,
+      button.contains(hit)];
+  })), [['Opslaan', true, true, true], ['Annuleren', true, true, true]]);
+  assert.ok(await noOverflow());
+  if (!touch) {
+    await key('a', 'KeyA', 65, 2);
+    await browserCommand('Input.insertText', { text: 'Bijgewerkt met toetsenbord' });
+    await key('Tab', 'Tab', 9);
+    assert.equal(await inFrame((doc) => doc.activeElement.textContent), 'Opslaan');
+    await key('Enter', 'Enter', 13);
+    assert.equal(await inFrame((doc) => doc.activeElement.matches('#tasks li:last-child .task-edit')), true);
+    assert.deepEqual((await rows())[1], { text: 'Bijgewerkt met toetsenbord', checked: true, struck: true });
+  }
+  console.log(`OK Bewerken en annuleren bij ${width} CSS-pixels, ${touch ? 'aanraking' : 'toetsenbord'}`);
   await evaluate("document.querySelector('#interface-frame').remove()");
 }
 
@@ -674,6 +748,123 @@ try {
     return [order.value, tasks()];
   })()`), ['open-first', grouped]);
   console.log('OK Volgordevoorkeur en taken na volledige Edge-herstart');
+
+  await check('Alleen de gekozen gelijknamige taak wijzigen, met behoud van beide volgordes', async ({
+    doc, add, toggle, chooseOrder, tasks, reload, key,
+  }) => {
+    add('Lezen');
+    add('Lezen');
+    add('Wandelen');
+    toggle(0);
+    const original = JSON.parse(localStorage.getItem(key));
+    chooseOrder('open-first');
+    const target = doc.querySelector('#tasks li:last-child');
+    const targetId = target.dataset.id;
+    target.querySelector('.task-edit').click();
+    const field = doc.querySelector('#edit-task-description');
+    const save = doc.querySelector('.task-editor button[type=submit]');
+    const initiallyDisabled = save.disabled;
+    field.value = 'Hoofdstuk lezen';
+    field.dispatchEvent(new doc.defaultView.Event('input'));
+    save.click();
+    const grouped = tasks();
+    const focusRestored = doc.activeElement.matches('.task-edit') &&
+      doc.activeElement.closest('li').dataset.id === targetId;
+    const editButtonsAvailable = [...doc.querySelectorAll('.task-edit')].every((button) => !button.disabled);
+    const expectedStorage = [{ ...original[0], description: 'Hoofdstuk lezen' }, ...original.slice(1)];
+    const storageMatches = localStorage.getItem(key) === JSON.stringify(expectedStorage);
+    chooseOrder('insertion');
+    const insertion = tasks();
+    const reopened = await reload();
+    return { initiallyDisabled, grouped, insertion, reloaded: reopened.tasks(), focusRestored,
+      editButtonsAvailable, storageMatches };
+  }, {
+    initiallyDisabled: true,
+    grouped: [['Lezen', false], ['Wandelen', false], ['Hoofdstuk lezen', true]],
+    insertion: [['Hoofdstuk lezen', true], ['Lezen', false], ['Wandelen', false]],
+    reloaded: [['Hoofdstuk lezen', true], ['Lezen', false], ['Wandelen', false]],
+    focusRestored: true,
+    editButtonsAvailable: true,
+    storageMatches: true,
+  });
+  await restartBrowser();
+  assert.deepEqual(await evaluate(`(${browserActions})(document).tasks()`), [
+    ['Hoofdstuk lezen', true], ['Lezen', false], ['Wandelen', false],
+  ]);
+  console.log('OK Gewijzigde omschrijving, statussen en volgorde na volledige Edge-herstart');
+
+  for (const [name, fault, draft, message, writes] of [
+    ['Lege bewerkinvoer', 'observe', '', 'Vul een taakomschrijving in.', []],
+    ['Bewerkinvoer met alleen witruimte', 'observe', '   ', 'Vul een taakomschrijving in.', []],
+    ['Bewerken bij geweigerde schrijftoegang', 'write-denied', 'Nieuwe tekst', 'Lokaal bewaren is mislukt. De takenlijst is ongewijzigd.', ['setItem']],
+    ['Bewerken bij volle opslag', 'quota', 'Nieuwe tekst', 'Lokaal bewaren is mislukt. De takenlijst is ongewijzigd.', ['setItem']],
+  ]) {
+    await check(name, async ({ open, key, inputValue }) => {
+      const raw = '  [{"id":1,"description":"Lezen","completed":true},{"id":2,"description":"Wandelen","completed":false}]  ';
+      localStorage.setItem(key, raw);
+      const { doc, tasks } = await open(inputValue.fault);
+      doc.querySelector('#tasks li:first-child .task-edit').click();
+      const field = doc.querySelector('#edit-task-description');
+      const save = doc.querySelector('.task-editor button[type=submit]');
+      field.value = inputValue.draft;
+      field.dispatchEvent(new doc.defaultView.Event('input'));
+      const canSave = !save.disabled;
+      save.click();
+      const feedback = doc.querySelector('#edit-task-error');
+      const result = {
+        canSave,
+        open: field.isConnected && doc.activeElement === field,
+        draft: field.value,
+        blocked: doc.querySelector('#tasks li:last-child .task-edit').disabled,
+        message: feedback.hidden ? '' : feedback.textContent,
+        linked: field.getAttribute('aria-describedby') === feedback.id,
+        beforeCancel: tasks(),
+        unchanged: localStorage.getItem(key) === raw,
+      };
+      doc.querySelector('.task-editor button[type=button]').click();
+      return { ...result, afterCancel: tasks(), closed: !doc.querySelector('.task-editor'),
+        unblocked: !doc.querySelector('#tasks li:last-child .task-edit').disabled,
+        writes: doc.defaultView.storageCalls, unchangedAfterCancel: localStorage.getItem(key) === raw };
+    }, {
+      canSave: true, open: true, draft, blocked: true, message, linked: true,
+      beforeCancel: [['Lezen', true], ['Wandelen', false]],
+      afterCancel: [['Lezen', true], ['Wandelen', false]],
+      unchanged: true, closed: true, unblocked: true, writes, unchangedAfterCancel: true,
+    }, { fault, draft });
+  }
+
+  await check('Taakhandelingen rond een actieve bewerking', ({ doc, add, toggle, remove, chooseOrder, tasks }) => {
+    add('A');
+    add('B');
+    doc.querySelector('#tasks li:first-child .task-edit').click();
+    const field = doc.querySelector('#edit-task-description');
+    field.value = 'A aangepast';
+    field.dispatchEvent(new doc.defaultView.Event('input'));
+    add('C');
+    toggle(0);
+    chooseOrder('open-first');
+    remove(0);
+    const currentField = doc.querySelector('#edit-task-description');
+    const state = {
+      whileEditing: tasks(),
+      draft: currentField.value,
+      editedRow: currentField.closest('li').querySelector('.task-description').textContent,
+      otherEditDisabled: doc.querySelector('#tasks li:first-child .task-edit').disabled,
+    };
+    doc.querySelector('.task-editor button[type=submit]').click();
+    const grouped = tasks();
+    chooseOrder('insertion');
+    return { ...state, grouped, insertion: tasks(),
+      remainingEditsEnabled: [...doc.querySelectorAll('.task-edit')].every(button => !button.disabled) };
+  }, {
+    whileEditing: [['C', false], ['A', true]],
+    draft: 'A aangepast',
+    editedRow: 'A',
+    otherEditDisabled: true,
+    grouped: [['C', false], ['A aangepast', true]],
+    insertion: [['A aangepast', true], ['C', false]],
+    remainingEditsEnabled: true,
+  });
 
   await check('Lege lijst voorbereiden voor een browserherstart', ({ add, remove, tasks }) => {
     add('Lezen');
