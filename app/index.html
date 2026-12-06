@@ -10,25 +10,49 @@
 <body>
   <main>
     <h1>Takenlijst</h1>
-    <form id="task-form" novalidate>
-      <label for="description">Taakomschrijving</label>
-      <div class="entry">
-        <input id="description" name="description" required>
-        <button type="submit">Toevoegen</button>
+    <div id="daily-view">
+      <form id="task-form" class="rubric-task-form" novalidate hidden>
+        <label for="description">Taakomschrijving</label>
+        <div class="entry">
+          <input id="description" name="description" required>
+          <button type="submit">Toevoegen</button>
+          <button id="cancel-add-task" type="button">Annuleren</button>
+        </div>
+        <p id="input-error" role="alert" hidden></p>
+      </form>
+      <div class="task-order">
+        <label for="task-order">Taakvolgorde</label>
+        <select id="task-order">
+          <option value="insertion">Invoegvolgorde</option>
+          <option value="open-first">Open taken eerst</option>
+        </select>
+        <p id="task-order-error" role="alert" hidden></p>
       </div>
-      <p id="input-error" role="alert" hidden></p>
-    </form>
-    <p id="storage-error" role="alert" hidden></p>
-    <div class="task-order">
-      <label for="task-order">Taakvolgorde</label>
-      <select id="task-order">
-        <option value="insertion">Invoegvolgorde</option>
-        <option value="open-first">Open taken eerst</option>
-      </select>
-      <p id="task-order-error" role="alert" hidden></p>
+      <p id="empty">Er zijn nog geen taken.</p>
+      <div id="tasks" hidden></div>
     </div>
-    <p id="empty">Er zijn nog geen taken.</p>
-    <ul id="tasks" aria-label="Taken" hidden></ul>
+    <div class="rubric-actions">
+      <button id="manage-rubrics" type="button" aria-controls="rubric-management">Rubrieken beheren</button>
+      <button id="add-rubric" type="button">Nieuwe rubriek</button>
+    </div>
+    <p id="storage-error" role="alert" hidden></p>
+    <form id="rubric-form" novalidate hidden>
+      <div id="rubric-name-field">
+        <label for="rubric-name">Rubrieknaam</label>
+        <input id="rubric-name" aria-describedby="rubric-form-error">
+      </div>
+      <p id="rubric-confirmation" hidden></p>
+      <p id="rubric-form-error" role="alert" hidden></p>
+      <div class="rubric-actions">
+        <button id="save-rubric" type="submit">Opslaan</button>
+        <button id="cancel-rubric" type="button">Annuleren</button>
+      </div>
+    </form>
+    <section id="rubric-management" aria-labelledby="rubric-management-title" hidden>
+      <h2 id="rubric-management-title">Rubrieken beheren</h2>
+      <ul id="managed-rubrics"></ul>
+      <p id="rubric-position" class="visually-hidden" role="status"></p>
+    </section>
   </main>
 </body>
 </html>

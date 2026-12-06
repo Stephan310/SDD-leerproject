@@ -8,6 +8,11 @@ node serve.mjs
 
 Open http://127.0.0.1:8000/ in je browser. Stop de server met Ctrl+C.
 
+Kies **+** bij de rubriek waarin je een taak wilt toevoegen. Een ingeklapte
+rubriek opent voor het formulier. Kies **Toevoegen** om de taak te bewaren
+of **Annuleren** om terug te keren naar de vorige inklapstand. Gebruik het
+potlood bij een taak om de omschrijving of de rubriek te wijzigen.
+
 Na elke geslaagde taakhandeling bewaart de app de lijst automatisch in de
 lokale opslag van je browser. Voor herstel na herladen of opnieuw openen
 gebruik je op hetzelfde apparaat dezelfde browser en hetzelfde browserprofiel,

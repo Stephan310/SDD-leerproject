@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, realpath, rm, unlink } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -15,8 +16,12 @@ const portFile = join(profile, 'DevToolsActivePort');
 let edge;
 let launchError;
 let socket;
+let browserSocket;
+let restartNumber = 0;
 const storageKey = 'takenlijst:v1';
-const taskOrderKey = 'takenlijst:volgorde';
+const legacyOrderKey = 'takenlijst:volgorde';
+const stateKey = 'takenlijst:v2';
+const taskOrderKey = 'takenlijst:volgorde:v2';
 
 async function findPage() {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -28,10 +33,15 @@ async function findPage() {
         return '';
       });
     if (file) {
-      const port = Number(file.split(/\s/)[0]);
-      const response = await fetch(`http://127.0.0.1:${port}/json/list`);
-      const page = (await response.json()).find((target) => target.url === url);
-      if (page) return page;
+      const [port, browserPath] = file.trim().split(/\s+/);
+      if (browserPath) {
+        const address = `127.0.0.1:${port}`;
+        const targets = await fetch(`http://${address}/json/list`, { signal: AbortSignal.timeout(1000) })
+          .then((response) => response.json())
+          .catch(() => []);
+        const page = targets.find((target) => target.url === url);
+        if (page) return { page, browserUrl: `ws://${address}${browserPath}` };
+      }
     }
     await delay(100);
   }
@@ -39,79 +49,393 @@ async function findPage() {
 }
 
 let commandId = 0;
-async function browserCommand(method, params) {
+async function browserCommand(method, params, connection = socket) {
   const id = ++commandId;
   const answer = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error(`Geen browserantwoord op opdracht ${id} (socket ${socket.readyState}, browser ${edge.exitCode}).`)), 15000);
+    const timeout = setTimeout(() => {
+      connection.removeEventListener('message', receive);
+      reject(new Error(`Geen browserantwoord op opdracht ${id} (socket ${connection.readyState}, browser ${edge.exitCode}).`));
+    }, 15000);
     function receive({ data }) {
       const message = JSON.parse(data);
       if (message.id !== id) return;
       clearTimeout(timeout);
-      socket.removeEventListener('message', receive);
+      connection.removeEventListener('message', receive);
       if (message.error || message.result?.exceptionDetails) {
         reject(new Error(JSON.stringify(message.error ?? message.result.exceptionDetails)));
       } else {
         resolve(message.result);
       }
     }
-    socket.addEventListener('message', receive);
+    connection.addEventListener('message', receive);
   });
-  socket.send(JSON.stringify({ id, method, params }));
+  connection.send(JSON.stringify({ id, method, params }));
   return answer;
 }
 
-async function evaluate(expression) {
+async function evaluate(expression, connection = socket) {
   const response = await browserCommand('Runtime.evaluate', {
     expression, returnByValue: true, awaitPromise: true,
-  });
+  }, connection);
   return response.result.value;
 }
 
-async function openBrowser() {
+async function connectToEdge(address) {
+  const connection = new WebSocket(address);
+  try {
+    await once(connection, 'open', { signal: AbortSignal.timeout(10000) });
+    return connection;
+  } catch (error) {
+    connection.close();
+    throw error;
+  }
+}
+
+async function openBrowser(report = () => {}) {
   launchError = undefined;
   edge = spawn(browser, [
     '--headless', '--disable-extensions', '--no-first-run',
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, url,
   ], { stdio: 'ignore', windowsHide: true });
   edge.on('error', (error) => { launchError = error; });
-  const page = await findPage();
-  socket = new WebSocket(page.webSocketDebuggerUrl);
-  await once(socket, 'open');
+  report('nieuw Edge-proces gestart, wachten op DevTools');
+  const { page, browserUrl } = await findPage();
+  report('DevTools gevonden, WebSockets openen');
+  browserSocket = await connectToEdge(browserUrl);
+  socket = await connectToEdge(page.webSocketDebuggerUrl);
+  report('WebSockets verbonden, wachten op de app');
   for (let attempt = 0; attempt < 30; attempt++) {
-    if (await evaluate("document.readyState === 'complete' && !!document.querySelector('#task-form')")) return;
+    if (await evaluate("document.readyState === 'complete' && !!document.querySelector('#task-form') && !document.querySelector('[aria-busy=true]')")) return;
     await delay(100);
   }
   throw new Error('De app is niet geladen.');
 }
 
-async function restartBrowser() {
+async function closeBrowser(report) {
+  report('Browser.close versturen naar het browserproces');
+  assert.equal(browserSocket.readyState, WebSocket.OPEN, 'De browserverbinding moet open zijn');
   const closed = once(edge, 'exit', { signal: AbortSignal.timeout(30000) });
-  socket.send(JSON.stringify({ id: ++commandId, method: 'Browser.close' }));
-  await closed;
-  assert.equal(edge.exitCode, 0);
+  browserSocket.send(JSON.stringify({ id: ++commandId, method: 'Browser.close' }));
+  const [code, signal] = await closed.catch((error) => {
+    throw new Error('Edge is niet volledig afgesloten na Browser.close', { cause: error });
+  });
+  assert.deepEqual([code, signal], [0, null], 'Edge moet normaal zijn afgesloten');
+  report('oud Edge-proces is volledig afgesloten');
+  socket?.close();
+  browserSocket.close();
+}
+
+async function restartBrowser() {
+  const number = ++restartNumber;
+  const report = (step) => console.log(`Herstart ${number}: ${step}`);
+  try {
+    await closeBrowser(report);
+  } catch (error) {
+    throw new Error(`Herstart ${number} is mislukt: ${error.message}`, { cause: error });
+  }
   await unlink(portFile).catch((error) => {
     if (error.code !== 'ENOENT') throw error;
   });
-  await openBrowser();
+  report('oude DevTools-poort verwijderd');
+  await openBrowser(report);
+  report('app heropend in hetzelfde tijdelijke profiel');
 }
 
-function browserActions(doc) {
-    const add = (value) => {
-      doc.querySelector('#description').value = value;
-      doc.querySelector('button[type=submit]').click();
+async function waitForStorage(view = window) {
+  for (let attempt = 0; attempt < 250; attempt++) {
+    if (!view.document.querySelector('[aria-busy="true"]')) return;
+    await new Promise(resolve => view.setTimeout(resolve, 20));
+  }
+  throw new Error('De opslagbewerking werd niet voltooid.');
+}
+
+async function fixtureState(operation = 'read', value) {
+  const database = await new Promise((resolve, reject) => {
+    const request = indexedDB.open('takenlijst', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('toestand');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = database.transaction('toestand', operation === 'read' ? 'readonly' : 'readwrite');
+      const store = transaction.objectStore('toestand');
+      const request = operation === 'read' ? store.get('takenlijst')
+        : operation === 'write' ? store.put(value, 'takenlijst') : store.delete('takenlijst');
+      transaction.oncomplete = () => resolve(request.result ?? null);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } finally {
+    database.close();
+  }
+}
+
+function browserActions(doc, wait = waitForStorage) {
+    const settled = () => wait(doc.defaultView);
+    const add = async (value, rubricId = 'niet-ingedeeld') => {
+      const form = doc.querySelector('#task-form');
+      if (form.hidden) doc.querySelector(`[data-rubric-id="${rubricId}"] .task-add`)?.click();
+      if (!form.hidden) {
+        doc.querySelector('#description').value = value;
+        form.querySelector('button[type=submit]').click();
+      }
+      await settled();
     };
-    const toggle = (index) => doc.querySelectorAll('#tasks input[type=checkbox]')[index].click();
-    const remove = (index) => doc.querySelectorAll('#tasks .task-remove')[index].click();
+    const toggle = async (index) => {
+      doc.querySelectorAll('#tasks input[type=checkbox]')[index].click();
+      await settled();
+    };
+    const remove = async (index) => {
+      doc.querySelectorAll('#tasks .task-remove')[index].click();
+      await settled();
+    };
     const tasks = () => Array.from(doc.querySelectorAll('#tasks li'), (row) => [
       row.querySelector('.task-description').textContent,
       row.querySelector('input').checked,
     ]);
     const order = doc.querySelector('#task-order');
-    const chooseOrder = (value) => {
+    const chooseOrder = async (value) => {
       order.value = value;
       order.dispatchEvent(new doc.defaultView.Event('change'));
+      await settled();
     };
-    return { doc, add, toggle, remove, tasks, order, chooseOrder };
+    return { doc, add, toggle, remove, tasks, order, chooseOrder, settled };
+}
+
+function rubricSummary(doc) {
+  return [...doc.querySelectorAll('.rubric')].map((section) => [
+    section.querySelector('.rubric-name').textContent,
+    section.querySelector('.rubric-heading').dataset.color,
+    section.querySelector('.rubric-toggle').getAttribute('aria-expanded'),
+    section.querySelector('.rubric-open').textContent,
+    section.querySelector('.rubric-completed').textContent,
+    [...section.querySelectorAll('li .task-description')].map((row) => row.textContent),
+    section.querySelector('.rubric-tasks').hidden,
+  ]);
+}
+
+function traceTaskStorage(name) {
+  const entries = [];
+  const record = (step, details = {}) => {
+    entries.push({ tab: name, time: performance.timeOrigin + performance.now(), step, ...details });
+  };
+  function summarize(state) {
+    return state === undefined ? null : {
+      revision: state.revision,
+      tasks: state.tasks.map(({ id, description }) => [id, description]),
+    };
+  }
+  const { get, put } = IDBObjectStore.prototype;
+  const transaction = IDBDatabase.prototype.transaction;
+  IDBDatabase.prototype.transaction = function (...args) {
+    const active = transaction.apply(this, args);
+    if (args[1] === 'readwrite') {
+      active.addEventListener('complete', () => record('transactie voltooid'));
+      active.addEventListener('abort', () => record('transactie afgebroken'));
+    }
+    return active;
+  };
+  IDBObjectStore.prototype.get = function (key) {
+    const request = get.call(this, key);
+    if (this.name === 'toestand' && this.transaction.mode === 'readwrite') {
+      request.addEventListener('success', () => record('gelezen in schrijftransactie', { state: summarize(request.result) }));
+    }
+    return request;
+  };
+  IDBObjectStore.prototype.put = function (value, key) {
+    if (this.name === 'toestand') record('kandidaat schrijven', { state: summarize(value) });
+    return put.call(this, value, key);
+  };
+  window.taskStorageProbe = {
+    entries,
+    add: (value) => {
+      document.querySelector('[data-rubric-id="niet-ingedeeld"] .task-add').click();
+      const field = document.querySelector('#description');
+      const message = document.querySelector('#storage-error');
+      field.value = value;
+      record('toevoegen', { value });
+      return new Promise((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (field.value && message.hidden) return;
+          observer.disconnect();
+          const result = { success: field.value === '', draft: field.value,
+            message: message.hidden ? '' : message.textContent,
+            visible: [...document.querySelectorAll('#tasks .task-description')].map(row => row.textContent) };
+          record('uitkomst in formulier', result);
+          resolve(result);
+        });
+        observer.observe(document.querySelector('main'), { attributes: true, childList: true, subtree: true });
+        document.querySelector('#task-form button[type=submit]').click();
+      });
+    },
+  };
+}
+
+
+async function withSecondTab(run) {
+  const { targetId } = await browserCommand('Target.createTarget', { url }, browserSocket);
+  let second;
+  try {
+    const port = Number((await readFile(portFile, 'utf8')).split(/\s/)[0]);
+    const address = `http://127.0.0.1:${port}/json/list`;
+    let target;
+    for (let retry = 0; retry < 30 && !target; retry++) {
+      const response = await fetch(address, { signal: AbortSignal.timeout(2000) });
+      target = (await response.json()).find((entry) => entry.id === targetId);
+      if (!target) await delay(100);
+    }
+    assert.ok(target, 'Tweede Edge-tabblad is beschikbaar');
+    second = await connectToEdge(target.webSocketDebuggerUrl);
+    return await run([socket, second]);
+  } finally {
+    second?.close();
+    await browserCommand('Target.closeTarget', { targetId }, browserSocket);
+  }
+}
+
+async function reloadTab(connection) {
+  const previousLoad = await evaluate('performance.timeOrigin', connection);
+  await browserCommand('Page.reload', { ignoreCache: true }, connection);
+  for (let retry = 0; retry < 50; retry++) {
+    const ready = await evaluate(`performance.timeOrigin !== ${previousLoad} &&
+      document.readyState === 'complete' && typeof storedRevision !== 'undefined' &&
+      !document.querySelector('[aria-busy=true]')`, connection);
+    if (ready) return;
+    await delay(100);
+  }
+  throw new Error('Het tabblad is niet herladen.');
+}
+
+async function checkTabWrites({ concurrent, attempt = 1 }) {
+  await withSecondTab(async (tabs) => {
+    const labels = ['Testtaak A', 'Testtaak B'];
+    const seed = {
+      version: 2, revision: 1, initialOrder: 'insertion',
+      rubrics: [{ id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false }],
+      tasks: [],
+    };
+    await evaluate(`(${fixtureState})('write', ${JSON.stringify(seed)})`);
+    async function reloadWithProbe(connection, index) {
+      await reloadTab(connection);
+      await evaluate(`(${traceTaskStorage})(${JSON.stringify(index === 0 ? 'A' : 'B')})`, connection);
+    }
+    for (const [index, connection] of tabs.entries()) {
+      await reloadWithProbe(connection, index);
+    }
+    assert.deepEqual(await Promise.all(tabs.map(connection => evaluate('storedRevision', connection))), [1, 1]);
+    const add = (index) => evaluate(`taskStorageProbe.add(${JSON.stringify(labels[index])})`, tabs[index]);
+    let outcomes;
+    if (concurrent) {
+      outcomes = await Promise.all([add(0), add(1)]);
+    } else {
+      const first = await add(0);
+      await reloadWithProbe(tabs[1], 1);
+      assert.equal(await evaluate('storedRevision', tabs[1]), 2);
+      outcomes = [first, await add(1)];
+    }
+    const observed = (await Promise.all(tabs.map(connection => evaluate('taskStorageProbe.entries', connection)))).flat();
+    console.log(`Opslagproef ${attempt} (${concurrent ? 'gelijktijdig' : 'na herladen'})`);
+    for (const entry of observed.sort((a, b) => a.time - b.time)) {
+      const { time, ...details } = entry;
+      console.log(JSON.stringify({ ms: Math.round(time - observed[0].time), ...details }));
+    }
+    for (const [index, connection] of tabs.entries()) await reloadWithProbe(connection, index);
+    const reloaded = await Promise.all(tabs.map(connection => evaluate(`(${browserActions})(document, ${waitForStorage}).tasks()`, connection)));
+    console.log(`Na herladen: ${JSON.stringify(reloaded)}`);
+    assert.deepEqual(reloaded[0], reloaded[1]);
+    for (const [index, tab] of ['A', 'B'].entries()) {
+      const events = observed.filter(entry => entry.tab === tab);
+      const read = events.findIndex(entry => entry.step === 'gelezen in schrijftransactie');
+      const write = events.findIndex(entry => entry.step === 'kandidaat schrijven');
+      const complete = events.findIndex(entry => entry.step === 'transactie voltooid');
+      assert.ok(read >= 0);
+      if (outcomes[index].success) {
+        assert.ok(read < write && write < complete && complete < events.findIndex(entry => entry.step === 'uitkomst in formulier'));
+      } else {
+        assert.equal(write, -1, 'Een geweigerde bewerking schrijft niets');
+      }
+    }
+    const saved = reloaded[0].map(([description]) => description).sort();
+    const acknowledged = outcomes.flatMap((outcome, index) => outcome.success ? [labels[index]] : []);
+    assert.equal(acknowledged.length, concurrent ? 1 : 2);
+    assert.deepEqual(saved, acknowledged, 'Alle als geslaagd gemelde toevoegingen blijven opgeslagen');
+    for (const [index, outcome] of outcomes.entries()) {
+      if (outcome.success) continue;
+      assert.equal(outcome.draft, labels[index]);
+      assert.match(outcome.message, /ander tabblad.*niet opgeslagen/);
+    }
+    if (!concurrent) assert.deepEqual(saved, labels, 'Twee geslaagde toevoegingen blijven allebei bewaard');
+    console.log('OK Opgeslagen taken komen overeen met beide formulieruitkomsten');
+  });
+}
+
+async function checkEditConflict(choice) {
+  await withSecondTab(async ([tabA, tabB]) => {
+    const seed = {
+      version: 2, revision: 1, initialOrder: 'insertion',
+      rubrics: [{ id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false }],
+      tasks: [{ id: 1, description: 'Melk kopen', completed: false, rubricId: 'niet-ingedeeld' }],
+    };
+    const stored = () => evaluate(`(${fixtureState})()`);
+    const act = (tab, action) => evaluate(`(async () => {
+      ${action}
+      await (${waitForStorage})();
+    })()`, tab);
+    const enter = (tab, value) => act(tab, `
+      document.querySelector('.task-edit').click();
+      const field = document.querySelector('.task-editor input');
+      field.value = ${JSON.stringify(value)};
+      field.dispatchEvent(new Event('input'));
+    `);
+    const submit = (tab) => act(tab, "document.querySelector('.task-editor button[type=submit]').click();");
+    const readConflict = () => evaluate(`[
+      document.querySelector('#edit-task-error')?.textContent,
+      document.querySelector('[data-conflict=stored]')?.textContent,
+      document.querySelector('[data-conflict=draft]')?.textContent
+    ]`, tabB);
+    const choose = (label) => act(tabB, `
+      Array.from(document.querySelectorAll('.edit-conflict button'))
+        .find(button => button.textContent === ${JSON.stringify(label)}).click();
+    `);
+    await evaluate(`(${fixtureState})('write', ${JSON.stringify(seed)})`);
+    await reloadTab(tabA);
+    await reloadTab(tabB);
+    await enter(tabA, 'Havermelk kopen');
+    await enter(tabB, 'Melk en brood kopen');
+    assert.deepEqual(await Promise.all([tabA, tabB].map((tab) => evaluate('storedRevision', tab))), [1, 1]);
+    await submit(tabA);
+    const afterA = await stored();
+    assert.equal(afterA.tasks[0].description, 'Havermelk kopen');
+    await submit(tabB);
+    const [message, latest, draft] = await readConflict();
+    assert.match(message, /ander tabblad.*niet opgeslagen/);
+    assert.match(latest, /Havermelk kopen/);
+    assert.match(draft, /Melk en brood kopen/);
+    assert.deepEqual(await stored(), afterA);
+    if (choice === 'nieuw conflict') {
+      await enter(tabA, 'Yoghurt kopen');
+      await submit(tabA);
+      const afterLatest = await stored();
+      await choose('Eigen concept opslaan');
+      const repeated = await readConflict();
+      assert.match(repeated[0], /ander tabblad.*niet opgeslagen/);
+      assert.match(repeated[1], /Yoghurt kopen/);
+      assert.match(repeated[2], /Melk en brood kopen/);
+      assert.deepEqual(await stored(), afterLatest);
+    }
+    const keep = choice === 'behouden';
+    await choose(keep ? 'Opgeslagen tekst behouden' : 'Eigen concept opslaan');
+    assert.equal(await evaluate("Boolean(document.querySelector('.task-editor'))", tabB), false);
+    const expected = keep ? 'Havermelk kopen' : 'Melk en brood kopen';
+    assert.equal(await evaluate("document.querySelector('[data-id=\"1\"] .task-description').textContent", tabB), expected);
+    if (keep) assert.deepEqual(await stored(), afterA);
+    for (const tab of [tabA, tabB]) {
+      await reloadTab(tab);
+      const tasks = await evaluate(`(${browserActions})(document, ${waitForStorage}).tasks()`, tab);
+      assert.deepEqual(tasks, [[expected, false]]);
+    }
+    console.log(`OK Taakconflict in twee Edge-tabbladen: ${choice}`);
+  });
 }
 
 function instrumentStorage(fault, orderKey) {
@@ -119,7 +443,8 @@ function instrumentStorage(fault, orderKey) {
   const getItem = storage.getItem;
   window.storageCalls = [];
   storage.getItem = function (key) {
-    if (fault === 'read-denied' || (fault === 'order-read-denied' && key === orderKey)) {
+    if (fault === 'read-denied' || fault === 'phase-one-read-denied' && key === 'takenlijst:v2' ||
+        (fault === 'order-read-denied' && key === orderKey)) {
       throw new DOMException('Leestoegang geweigerd', 'SecurityError');
     }
     return getItem.call(this, key);
@@ -128,23 +453,45 @@ function instrumentStorage(fault, orderKey) {
     const original = storage[method];
     storage[method] = function (...args) {
       window.storageCalls.push(method);
-      if (fault === 'quota') throw new DOMException('Opslag vol', 'QuotaExceededError');
-      if (fault === 'write-denied' || (fault === 'order-write-denied' && args[0] === orderKey)) {
+      if (fault === 'order-write-denied' && args[0] === orderKey) {
         throw new DOMException('Schrijftoegang geweigerd', 'SecurityError');
       }
       return original.apply(this, args);
     };
   }
+  const { get, put } = IDBObjectStore.prototype;
+  IDBObjectStore.prototype.get = function (...args) {
+    if (fault === 'state-read-denied') throw new DOMException('Leestoegang geweigerd', 'SecurityError');
+    return get.apply(this, args);
+  };
+  IDBObjectStore.prototype.put = function (...args) {
+    window.storageCalls.push('put');
+    if (fault === 'quota') throw new DOMException('Opslag vol', 'QuotaExceededError');
+    if (fault === 'write-denied') throw new DOMException('Schrijftoegang geweigerd', 'SecurityError');
+    const request = put.apply(this, args);
+    if (fault === 'abort-after-put') {
+      const transaction = this.transaction;
+      request.addEventListener('success', () => transaction.abort());
+    }
+    return request;
+  };
 }
 
 async function check(name, run, expected, inputValue = null) {
   const result = await evaluate(`(async () => {
     const key = ${JSON.stringify(storageKey)};
+    const stateKey = ${JSON.stringify(stateKey)};
     const orderKey = ${JSON.stringify(taskOrderKey)};
-    const actions = ${browserActions};
+    const legacyOrderKey = ${JSON.stringify(legacyOrderKey)};
+    const wait = ${waitForStorage};
+    const fixture = ${fixtureState};
+    const summarizeRubrics = ${rubricSummary};
     document.querySelector('#test-frame')?.remove();
     localStorage.removeItem(key);
     localStorage.removeItem(orderKey);
+    localStorage.removeItem(legacyOrderKey);
+    localStorage.removeItem(stateKey);
+    await fixture('clear');
     let frame;
     async function open(fault) {
       frame?.remove();
@@ -161,16 +508,19 @@ async function check(name, run, expected, inputValue = null) {
       const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
       document.body.append(frame);
       await loaded;
-      return actions(frame.contentDocument);
+      await wait(frame.contentWindow);
+      return (${browserActions})(frame.contentDocument, wait);
     }
     async function reload() {
       const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
       frame.contentWindow.location.reload();
       await loaded;
-      return actions(frame.contentDocument);
+      await wait(frame.contentWindow);
+      return (${browserActions})(frame.contentDocument, wait);
     }
     return (${run})({
-      ...await open(), open, reload, key, orderKey, inputValue: ${JSON.stringify(inputValue)},
+      ...await open(), open, reload, key, stateKey, orderKey, legacyOrderKey, summarizeRubrics, fixture,
+      inputValue: ${JSON.stringify(inputValue)},
     });
   })()`);
   assert.deepEqual(result, expected, name);
@@ -185,6 +535,9 @@ async function checkInterface(width, touch) {
   await evaluate(`(async () => {
     localStorage.removeItem(${JSON.stringify(storageKey)});
     localStorage.removeItem(${JSON.stringify(taskOrderKey)});
+    localStorage.removeItem(${JSON.stringify(legacyOrderKey)});
+    localStorage.removeItem(${JSON.stringify(stateKey)});
+    await (${fixtureState})('clear');
     const frame = document.createElement('iframe');
     frame.id = 'interface-frame';
     frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0';
@@ -192,11 +545,13 @@ async function checkInterface(width, touch) {
     const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
     document.body.append(frame);
     await loaded;
+    await (${waitForStorage})(frame.contentWindow);
   })()`);
 
   const inFrame = (run, value = null) => evaluate(`(${run})(
     document.querySelector('#interface-frame').contentDocument, ${JSON.stringify(value)}
   )`);
+  const settle = () => evaluate(`(${waitForStorage})(document.querySelector('#interface-frame').contentWindow)`);
   async function key(key, code, windowsVirtualKeyCode, modifiers = 0) {
     const common = { key, code, windowsVirtualKeyCode, modifiers };
     const text = code === 'Enter' ? '\r' : code === 'Space' ? ' ' : undefined;
@@ -204,18 +559,28 @@ async function checkInterface(width, touch) {
       ...common, type: text ? 'keyDown' : 'rawKeyDown', text,
     });
     await browserCommand('Input.dispatchKeyEvent', { ...common, type: 'keyUp' });
+    await settle();
   }
   async function tap(selector, edge = false) {
     const point = await inFrame((doc, { selector, edge }) => {
-      const rect = doc.querySelector(selector).getBoundingClientRect();
+      const target = doc.querySelector(selector);
+      target.scrollIntoView({ block: 'nearest' });
+      const rect = target.getBoundingClientRect();
       return { x: rect.left + (edge ? 3 : rect.width / 2), y: rect.top + (edge ? 3 : rect.height / 2) };
     }, { selector, edge });
     await browserCommand('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
     await browserCommand('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await settle();
   }
   async function addText(text) {
+    if (touch) await tap('#tasks .task-add');
+    else {
+      await inFrame(doc => doc.querySelector('#tasks .task-add').focus());
+      await key('Enter', 'Enter', 13);
+    }
+    assert.equal(await inFrame(doc => doc.activeElement.id), 'description');
     await browserCommand('Input.insertText', { text });
-    if (touch) await tap('button[type=submit]');
+    if (touch) await tap('#task-form button[type=submit]');
     else await key('Enter', 'Enter', 13);
   }
   const rows = () => inFrame((doc) => [...doc.querySelectorAll('#tasks li')].map((row) => ({
@@ -227,15 +592,11 @@ async function checkInterface(width, touch) {
   const noOverflow = () => inFrame((doc) =>
     doc.documentElement.scrollWidth === doc.documentElement.clientWidth);
 
-  if (touch) await tap('#description');
-  else {
-    await inFrame((doc) => {
-      doc.body.tabIndex = -1;
-      doc.body.focus();
-    });
+  if (!touch) {
+    await inFrame(doc => { doc.body.tabIndex = -1; doc.body.focus(); });
     await key('Tab', 'Tab', 9);
+    assert.equal(await inFrame(doc => doc.activeElement.id), 'task-order');
   }
-  assert.equal(await inFrame((doc) => doc.activeElement.id), 'description');
   assert.deepEqual(await inFrame((doc) => {
     const order = doc.querySelector('#task-order');
     return {
@@ -254,7 +615,6 @@ async function checkInterface(width, touch) {
     await tap('#task-order');
     assert.equal(await inFrame((doc) => doc.activeElement.id), 'task-order');
     await key('Escape', 'Escape', 27);
-    await tap('#description');
   }
   const short = 'Lezen';
   const long = 'Een lange taakomschrijving met meerdere woorden en een lang woord: ' + 'Wandelroute'.repeat(20);
@@ -290,13 +650,14 @@ async function checkInterface(width, touch) {
 
   if (touch) await tap('li:first-child .task-check', true);
   else {
-    await key('Tab', 'Tab', 9);
-    await key('Tab', 'Tab', 9);
+    await inFrame(doc => doc.querySelector('#task-order').focus());
     assert.equal(await inFrame((doc) => doc.activeElement.id), 'task-order');
     await key('ArrowDown', 'ArrowDown', 40);
     assert.equal(await inFrame((doc) => doc.activeElement.selectedOptions[0].textContent), 'Open taken eerst');
     await key('ArrowUp', 'ArrowUp', 38);
     assert.equal(await inFrame((doc) => doc.activeElement.selectedOptions[0].textContent), 'Invoegvolgorde');
+    await key('Tab', 'Tab', 9);
+    await key('Tab', 'Tab', 9);
     await key('Tab', 'Tab', 9);
     assert.equal(await inFrame((doc) => doc.activeElement.type), 'checkbox');
     await key(' ', 'Space', 32);
@@ -324,9 +685,6 @@ async function checkInterface(width, touch) {
   assert.ok(await noOverflow());
   console.log(`OK Interface ${width} CSS-pixels, ${touch ? 'aanraking' : 'toetsenbord'} en uitlijning`);
 
-  if (touch) await tap('#description');
-  else await key('Tab', 'Tab', 9, 8);
-  assert.equal(await inFrame((doc) => doc.activeElement.id), 'description');
   const markup = '<b>Taak & tekst</b>';
   await addText(markup);
   assert.deepEqual(await inFrame((doc) => {
@@ -336,25 +694,25 @@ async function checkInterface(width, touch) {
   console.log(`OK Markup letterlijk weergegeven bij ${width} CSS-pixels`);
 
   await addText(long);
-  const beforeEdit = await inFrame((doc, key) => {
-    doc.querySelector('#tasks li:last-child input[type=checkbox]').click();
+  await inFrame((doc) => doc.querySelector('#tasks li:last-child input[type=checkbox]').click());
+  await settle();
+  const beforeEdit = await evaluate(`(${fixtureState})()`);
+  await inFrame((doc) => {
     const view = doc.defaultView;
     view.editStorageCalls = [];
-    for (const method of ['setItem', 'removeItem', 'clear']) {
-      const original = view.Storage.prototype[method];
-      view.Storage.prototype[method] = function (...args) {
-        view.editStorageCalls.push(method);
-        return original.apply(this, args);
-      };
-    }
-    return view.localStorage.getItem(key);
-  }, storageKey);
+    const put = view.IDBObjectStore.prototype.put;
+    view.IDBObjectStore.prototype.put = function (...args) {
+      view.editStorageCalls.push('put');
+      return put.apply(this, args);
+    };
+  });
   assert.deepEqual(await inFrame((doc) => [...doc.querySelectorAll('.task-edit')].map((button) => [
     button.getAttribute('aria-label'), button.nextElementSibling.className, button.disabled,
   ])), [['Taak bewerken', 'task-remove', false], ['Taak bewerken', 'task-remove', false]]);
   if (touch) await tap('#tasks li:first-child .task-edit');
   else {
-    for (let step = 0; step < 4; step++) await key('Tab', 'Tab', 9);
+    await inFrame(doc => doc.querySelector('#tasks .task-add').focus());
+    for (let step = 0; step < 2; step++) await key('Tab', 'Tab', 9);
     assert.equal(await inFrame((doc) => doc.activeElement.className), 'task-edit');
     await key('Enter', 'Enter', 13);
   }
@@ -372,6 +730,8 @@ async function checkInterface(width, touch) {
   if (touch) await tap('.task-editor button[type=button]');
   else {
     await key('Tab', 'Tab', 9);
+    assert.equal(await inFrame(doc => doc.activeElement.id), 'edit-task-rubric');
+    await key('Tab', 'Tab', 9);
     assert.equal(await inFrame((doc) => doc.activeElement.textContent), 'Opslaan');
     await key('Tab', 'Tab', 9);
     assert.equal(await inFrame((doc) => doc.activeElement.textContent), 'Annuleren');
@@ -379,7 +739,7 @@ async function checkInterface(width, touch) {
   }
   assert.equal(await inFrame((doc) => doc.activeElement.matches('#tasks li:first-child .task-edit')), true);
   assert.deepEqual((await rows())[0], { text: markup, checked: false, struck: false });
-  assert.equal(await inFrame((doc, key) => doc.defaultView.localStorage.getItem(key), storageKey), beforeEdit);
+  assert.deepEqual(await evaluate(`(${fixtureState})()`), beforeEdit);
   assert.deepEqual(await inFrame((doc) => doc.defaultView.editStorageCalls), []);
 
   if (touch) await tap('#tasks li:last-child .task-edit');
@@ -401,21 +761,60 @@ async function checkInterface(width, touch) {
     await key('a', 'KeyA', 65, 2);
     await browserCommand('Input.insertText', { text: 'Bijgewerkt met toetsenbord' });
     await key('Tab', 'Tab', 9);
+    await key('Tab', 'Tab', 9);
     assert.equal(await inFrame((doc) => doc.activeElement.textContent), 'Opslaan');
     await key('Enter', 'Enter', 13);
     assert.equal(await inFrame((doc) => doc.activeElement.matches('#tasks li:last-child .task-edit')), true);
     assert.deepEqual((await rows())[1], { text: 'Bijgewerkt met toetsenbord', checked: true, struck: true });
   }
   console.log(`OK Bewerken en annuleren bij ${width} CSS-pixels, ${touch ? 'aanraking' : 'toetsenbord'}`);
+  const longRubric = 'Rubrieknaam'.repeat(22);
+  if (touch) {
+    await tap('.task-editor button[type=button]');
+    await tap('#add-rubric');
+  } else {
+    await inFrame(doc => doc.querySelector('#add-rubric').focus());
+    await key('Enter', 'Enter', 13);
+  }
+  assert.equal(await inFrame(doc => doc.activeElement.id), 'rubric-name');
+  await browserCommand('Input.insertText', { text: longRubric });
+  if (touch) {
+    await tap('#save-rubric');
+    await tap('#manage-rubrics');
+  } else {
+    await key('Enter', 'Enter', 13);
+    await inFrame(doc => doc.querySelector('#manage-rubrics').focus());
+    await key('Enter', 'Enter', 13);
+  }
+  assert.equal(await inFrame(doc => doc.querySelector('#managed-rubrics li:last-child strong').textContent), longRubric);
+  assert.ok(await noOverflow());
+  if (!touch) {
+    await inFrame(doc => doc.querySelector('#managed-rubrics li:first-child [data-action=down]').focus());
+    await key('Enter', 'Enter', 13);
+    assert.deepEqual(await inFrame(doc => [
+      doc.querySelector('#managed-rubrics li:first-child strong').textContent,
+      doc.activeElement.closest('li')?.dataset.rubricId,
+    ]), [longRubric, 'niet-ingedeeld']);
+  } else {
+    assert.equal(await inFrame(doc => [...doc.querySelectorAll('#managed-rubrics li:last-child button, #managed-rubrics li:last-child select')]
+      .every(control => {
+        const bounds = control.getBoundingClientRect();
+        return bounds.height >= 44 && bounds.left >= 0 && bounds.right <= doc.documentElement.clientWidth;
+      })), true);
+  }
+  console.log(`OK Rubriekbeheer bij ${width} CSS-pixels, ${touch ? 'aanraking en lange naam' : 'toetsenbord en focus na herschikken'}`);
   await evaluate("document.querySelector('#interface-frame').remove()");
 }
 
-try {
+async function runBrowserSuite() {
   const response = await fetch(url);
   assert.equal(response.status, 200);
   await openBrowser();
 
-  await check('Lege lijst en bereikbaar formulier via HTTP', ({ doc }) => {
+  await check('Lege lijst en bereikbaar formulier via HTTP', async ({ doc }) => {
+    const plus = doc.querySelector('.task-add');
+    const initiallyHidden = doc.querySelector('#task-form').hidden;
+    plus.click();
     const input = doc.querySelector('#description');
     const button = doc.querySelector('button[type=submit]');
     input.focus();
@@ -424,35 +823,39 @@ try {
       rows: doc.querySelectorAll('#tasks li').length,
       input: doc.activeElement === input && !input.disabled,
       add: !button.disabled && button.getBoundingClientRect().height > 0,
+      initiallyHidden,
     };
-  }, { empty: true, rows: 0, input: true, add: true });
+  }, { empty: true, rows: 0, input: true, add: true, initiallyHidden: true });
 
-  await check('Geldige omschrijving', ({ add, tasks }) => {
-    add('Boodschappen doen');
+  await check('Geldige omschrijving', async ({ add, tasks }) => {
+    await add('Boodschappen doen');
     return tasks();
   }, [['Boodschappen doen', false]]);
 
-  await check('Taakvolgorde, taakhandelingen en focus bij herordenen', ({ doc, add, tasks, toggle, remove, key, chooseOrder }) => {
-    for (const name of ['A', 'B', 'C', 'D']) add(name);
-    toggle(2);
-    toggle(0);
+  await check('Taakvolgorde, taakhandelingen en focus bij herordenen', async ({
+    doc, add, tasks, toggle, remove, fixture, chooseOrder, settled,
+  }) => {
+    for (const name of ['A', 'B', 'C', 'D']) await add(name);
+    await toggle(2);
+    await toggle(0);
     const insertion = tasks();
-    const saved = localStorage.getItem(key);
-    chooseOrder('open-first');
+    const saved = JSON.stringify(await fixture());
+    await chooseOrder('open-first');
     const grouped = tasks();
-    const storageUnchanged = localStorage.getItem(key) === saved;
+    const storageUnchanged = JSON.stringify(await fixture()) === saved;
     const checkbox = doc.querySelector('#tasks li:last-child input');
     checkbox.focus();
     const taskId = checkbox.closest('li').dataset.id;
     checkbox.click();
+    await settled();
     const afterToggle = tasks();
     const focusKept = doc.activeElement.matches('#tasks input') &&
       doc.activeElement.closest('li').dataset.id === taskId;
-    add('E');
+    await add('E');
     const afterAdd = tasks();
-    remove(0);
+    await remove(0);
     const afterRemove = tasks();
-    chooseOrder('insertion');
+    await chooseOrder('insertion');
     return { insertion, grouped, storageUnchanged, afterToggle, focusKept, afterAdd, afterRemove, restored: tasks() };
   }, {
     insertion: [['A', true], ['B', false], ['C', true], ['D', false]],
@@ -469,14 +872,105 @@ try {
   const grouped = [['A', false], ['C', false], ['B', true]];
   const savedTasks = '  [{"id":8,"description":"A","completed":false},{"id":3,"description":"B","completed":true},{"id":1,"description":"C","completed":false}]  ';
 
+  for (const fault of ['quota', 'write-denied', 'abort-after-put']) {
+    await check(`Eerste wijziging behoudt oude taken: ${fault}`, async ({ open, key, legacyOrderKey, fixture, inputValue }) => {
+      const { fault, raw } = inputValue;
+      localStorage.setItem(key, raw);
+      localStorage.setItem(legacyOrderKey, 'open-first');
+      const page = await open(fault);
+      await page.add('Niet te bewaren');
+      const attempted = [page.order.value, page.tasks(), !page.doc.querySelector('#storage-error').hidden,
+        page.doc.querySelector('#description').value, await fixture(),
+        localStorage.getItem(key) === raw, page.doc.defaultView.storageCalls];
+      const reopened = await open();
+      const afterFailure = reopened.tasks();
+      await reopened.add('Nieuwe taak');
+      const state = await fixture();
+      return [attempted, afterFailure, localStorage.getItem(key) === raw,
+        state.tasks.map((task) => [task.id, task.description, task.completed, task.rubricId]), state.initialOrder];
+    }, [['open-first', grouped, true, 'Niet te bewaren', null, true, ['put']],
+      grouped, true, [[8, 'A', false, 'niet-ingedeeld'], [3, 'B', true, 'niet-ingedeeld'],
+        [1, 'C', false, 'niet-ingedeeld'], [2, 'Nieuwe taak', false, 'niet-ingedeeld']], 'open-first'],
+    { fault, raw: savedTasks });
+  }
+
+  for (const fault of ['state-corrupt', 'state-read-denied', 'phase-one-read-denied']) {
+    await check(`Laadfout maakt geen oudere gegevens actief: ${fault}`, async ({ open, key, stateKey, fixture, inputValue }) => {
+      const { fault, raw } = inputValue;
+      localStorage.setItem(key, raw);
+      const current = { version: 2 };
+      if (fault !== 'phase-one-read-denied') await fixture('write', current);
+      const phaseOne = '{"version":2}';
+      localStorage.setItem(stateKey, phaseOne);
+      const page = await open(fault);
+      await page.add('Mag niet worden geschreven');
+      return [page.tasks(), page.doc.querySelector('#description').disabled,
+        !page.doc.querySelector('#storage-error').hidden, page.doc.defaultView.storageCalls,
+        localStorage.getItem(key) === raw, localStorage.getItem(stateKey) === phaseOne,
+        JSON.stringify(await fixture()) === JSON.stringify(fault === 'phase-one-read-denied' ? null : current)];
+    }, [[], true, true, [], true, true, true], { fault, raw: savedTasks });
+  }
+
+  await check('Fase-1-migratie bewaart indeling, wijzigingen en verwijderingen', async ({
+    open, reload, fixture, key, stateKey, inputValue,
+  }) => {
+    const rubrics = [
+      { id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false },
+      { id: 'werk', name: 'Werk', color: 'blue', collapsed: false },
+    ];
+    const raw = '  ' + JSON.stringify({
+      version: 2, revision: 5, initialOrder: 'insertion', rubrics,
+      tasks: [
+        { id: 8, description: 'Verwijder mij', completed: false, rubricId: 'niet-ingedeeld' },
+        { id: 3, description: 'Oude tekst', completed: true, rubricId: 'werk' },
+      ],
+    }) + '  ';
+    localStorage.setItem(key, inputValue);
+    localStorage.setItem(stateKey, raw);
+    const failed = await open('abort-after-put');
+    await failed.add('Geweigerde taak');
+    const failedFirst = [
+      failed.doc.querySelector('#description').value,
+      !failed.doc.querySelector('#storage-error').hidden,
+      await fixture(),
+      localStorage.getItem(stateKey) === raw,
+    ];
+    const page = await open();
+    const before = page.tasks();
+    page.doc.querySelector('[data-id="3"] .task-edit').click();
+    const field = page.doc.querySelector('#edit-task-description');
+    field.value = 'Nieuwe tekst';
+    field.dispatchEvent(new page.doc.defaultView.Event('input'));
+    page.doc.querySelector('.task-editor button[type=submit]').click();
+    await page.settled();
+    await page.remove(0);
+    const reopen = (await reload()).tasks();
+    const reloaded = (await reload()).tasks();
+    const stored = await fixture();
+    return {
+      failedFirst, before, reopen, reloaded,
+      tasks: stored.tasks, rubrics: stored.rubrics.map(rubric => rubric.name),
+      originalsUntouched: localStorage.getItem(key) === inputValue && localStorage.getItem(stateKey) === raw,
+    };
+  }, {
+    failedFirst: ['Geweigerde taak', true, null, true],
+    before: [['Verwijder mij', false], ['Oude tekst', true]],
+    reopen: [['Nieuwe tekst', true]], reloaded: [['Nieuwe tekst', true]],
+    tasks: [{ id: 3, description: 'Nieuwe tekst', completed: true, rubricId: 'werk' }],
+    rubrics: ['Niet ingedeeld', 'Werk'], originalsUntouched: true,
+  }, savedTasks);
+  await restartBrowser();
+  assert.deepEqual(await evaluate(`(${browserActions})(document, ${waitForStorage}).tasks()`), [['Nieuwe tekst', true]]);
+  console.log('OK Fase-1-migratie herstelt alleen de actuele lijst na volledig heropenen');
+
   await check('Bestaande taken en beide voorkeuren na herladen', async ({ open, reload, key, orderKey, inputValue }) => {
     localStorage.setItem(key, inputValue);
     const first = await open();
     const initial = [first.order.value, first.tasks(), localStorage.getItem(orderKey)];
-    first.chooseOrder('open-first');
+    await first.chooseOrder('open-first');
     const second = await reload();
     const afterReload = [second.order.value, second.tasks(), localStorage.getItem(orderKey)];
-    second.chooseOrder('insertion');
+    await second.chooseOrder('insertion');
     const third = await reload();
     return [initial, afterReload, [third.order.value, third.tasks(), localStorage.getItem(orderKey)],
       localStorage.getItem(key) === inputValue];
@@ -491,10 +985,10 @@ try {
       const { doc, order, tasks, toggle, add, remove } = await open(fault);
       const initial = [order.selectedOptions[0].textContent, tasks(),
         [...doc.querySelectorAll('[role=alert]')].every((alert) => alert.hidden)];
-      toggle(1);
+      await toggle(1);
       const afterToggle = tasks();
-      add('D');
-      remove(0);
+      await add('D');
+      await remove(0);
       return [initial, afterToggle, tasks()];
     }, [['Invoegvolgorde', insertion, true], [['A', false], ['B', false], ['C', false]],
       [['B', false], ['C', false], ['D', false]]], [fault, savedTasks]);
@@ -504,16 +998,16 @@ try {
     localStorage.setItem(key, inputValue);
     localStorage.setItem(orderKey, 'insertion');
     const { doc, order, chooseOrder, tasks } = await open('order-write-denied');
-    chooseOrder('open-first');
+    await chooseOrder('open-first');
     const message = doc.querySelector('#task-order-error');
     return [order.value, tasks(), !message.hidden && message.textContent.includes('niet opgeslagen'),
       doc.querySelector('#storage-error').hidden, localStorage.getItem(key) === inputValue,
       localStorage.getItem(orderKey)];
   }, ['insertion', insertion, true, true, true, 'insertion'], savedTasks);
 
-  await check('Leesbare opslag zonder lijst laat de eerste taak toe', ({ doc, add, tasks, key }) => {
+  await check('Leesbare opslag zonder lijst laat de eerste taak toe', async ({ doc, add, tasks, key }) => {
     const initial = [localStorage.getItem(key), !doc.querySelector('#empty').hidden];
-    add('Lezen');
+    await add('Lezen');
     return [initial, tasks()];
   }, [[null, true], [['Lezen', false]]]);
 
@@ -529,9 +1023,9 @@ try {
       const afterLoad = localStorage.getItem(key);
       const disabled = doc.querySelector('#description').disabled &&
         doc.querySelector('button[type=submit]').disabled && order.disabled && tasks().length === 0;
-      add('Boodschappen doen');
+      await add('Boodschappen doen');
       doc.querySelector('form').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
-      chooseOrder('open-first');
+      await chooseOrder('open-first');
       const afterAdd = localStorage.getItem(key);
       return {
         message: !message.hidden && message.textContent.includes('Laden is mislukt'),
@@ -550,11 +1044,11 @@ try {
     const blocked = failed.doc.querySelector('button[type=submit]').disabled;
     const recovered = await open();
     const restored = recovered.tasks();
-    recovered.toggle(0);
-    recovered.toggle(1);
+    await recovered.toggle(0);
+    await recovered.toggle(1);
     const toggled = recovered.tasks();
-    recovered.remove(0);
-    recovered.add('Boodschappen doen');
+    await recovered.remove(0);
+    await recovered.add('Boodschappen doen');
     return { blocked, restored, toggled, edited: recovered.tasks() };
   }, {
     blocked: true,
@@ -571,9 +1065,9 @@ try {
         const raw = JSON.stringify([{ id: 1, description: 'Lezen', completed: initialStatus }]);
         localStorage.setItem(key, raw);
         const { doc, add, toggle, remove, tasks } = await open(failure);
-        if (operation === 'toevoegen') add('Boodschappen doen');
-        else if (operation === 'verwijderen') remove(0);
-        else toggle(0);
+        if (operation === 'toevoegen') await add('Boodschappen doen');
+        else if (operation === 'verwijderen') await remove(0);
+        else await toggle(0);
         const message = doc.querySelector('#storage-error');
         return {
           tasks: tasks(),
@@ -585,179 +1079,179 @@ try {
       }, {
         tasks: [['Lezen', completed]],
         input: action === 'toevoegen' ? 'Boodschappen doen' : '',
-        message: true, unchanged: true, calls: ['setItem'],
+        message: true, unchanged: true, calls: ['put'],
       }, { fault, action, completed });
     }
   }
 
   await check('Toegevoegde taak na herladen', async ({ add, reload }) => {
-    add('Boodschappen doen');
+    await add('Boodschappen doen');
     return (await reload()).tasks();
   }, [['Boodschappen doen', false]]);
 
   await check('Voltooide taak na herladen', async ({ add, toggle, reload }) => {
-    add('Lezen');
-    toggle(0);
+    await add('Lezen');
+    await toggle(0);
     return (await reload()).tasks();
   }, [['Lezen', true]]);
 
   await check('Teruggezette taak na herladen', async ({ add, toggle, reload }) => {
-    add('Lezen');
-    toggle(0);
-    toggle(0);
+    await add('Lezen');
+    await toggle(0);
+    await toggle(0);
     return (await reload()).tasks();
   }, [['Lezen', false]]);
 
   await check('Verwijderde taak blijft verwijderd na herladen', async ({ add, remove, reload }) => {
-    add('Lezen');
-    add('Wandelen');
-    remove(0);
+    await add('Lezen');
+    await add('Wandelen');
+    await remove(0);
     return (await reload()).tasks();
   }, [['Wandelen', false]]);
 
-  await check('Laatste taak blijft verwijderd na herladen', async ({ add, remove, reload, key }) => {
-    add('Lezen');
-    remove(0);
+  await check('Laatste taak blijft verwijderd na herladen', async ({ add, remove, reload, fixture }) => {
+    await add('Lezen');
+    await remove(0);
     const restored = await reload();
     const beforeAdd = restored.tasks();
-    const raw = localStorage.getItem(key);
-    restored.add('Wandelen');
+    const raw = (await fixture()).tasks;
+    await restored.add('Wandelen');
     return [beforeAdd, raw, restored.tasks()];
-  }, [[], '[]', [['Wandelen', false]]]);
+  }, [[], [], [['Wandelen', false]]]);
 
-  await check('Ongeldige invoer verandert bewaarde lijst niet', async ({ add, toggle, reload, key }) => {
-    add('Lezen');
-    toggle(0);
-    const original = localStorage.getItem(key);
-    add('');
-    add('   ');
+  await check('Ongeldige invoer verandert bewaarde lijst niet', async ({ add, toggle, reload, fixture }) => {
+    await add('Lezen');
+    await toggle(0);
+    const original = JSON.stringify(await fixture());
+    await add('');
+    await add('   ');
     const restored = await reload();
-    return [original === localStorage.getItem(key), restored.tasks()];
+    return [original === JSON.stringify(await fixture()), restored.tasks()];
   }, [true, [['Lezen', true]]]);
 
   await check('Gelijknamige taken afzonderlijk beheren tot en met herladen', async ({
     add, toggle, remove, tasks, reload,
   }) => {
-    add('Boodschappen doen');
-    add('Boodschappen doen');
-    toggle(1);
+    await add('Boodschappen doen');
+    await add('Boodschappen doen');
+    await toggle(1);
     const before = tasks();
-    remove(1);
+    await remove(1);
     return [before, (await reload()).tasks()];
   }, [
     [['Boodschappen doen', false], ['Boodschappen doen', true]],
     [['Boodschappen doen', false]],
   ]);
 
-  await check('Toevoegen aan bestaande lijst', ({ add, toggle, tasks }) => {
-    add('Lezen');
-    toggle(0);
-    add('Wandelen');
+  await check('Toevoegen aan bestaande lijst', async ({ add, toggle, tasks }) => {
+    await add('Lezen');
+    await toggle(0);
+    await add('Wandelen');
     return tasks();
   }, [['Lezen', true], ['Wandelen', false]]);
 
   for (const [name, value] of [['Leeg veld', ''], ['Alleen spaties', '   ']]) {
-    await check(name, ({ doc, add, toggle, tasks, inputValue }) => {
-      add('Lezen');
-      toggle(0);
-      add(inputValue);
+    await check(name, async ({ doc, add, toggle, tasks, inputValue }) => {
+      await add('Lezen');
+      await toggle(0);
+      await add(inputValue);
       return { tasks: tasks(), error: !doc.querySelector('#input-error').hidden };
     }, { tasks: [['Lezen', true]], error: true }, value);
   }
 
-  await check('Voltooien', ({ add, toggle, tasks }) => {
-    add('Lezen');
-    add('Wandelen');
-    toggle(0);
+  await check('Voltooien', async ({ add, toggle, tasks }) => {
+    await add('Lezen');
+    await add('Wandelen');
+    await toggle(0);
     return tasks();
   }, [['Lezen', true], ['Wandelen', false]]);
 
-  await check('Terugzetten', ({ add, toggle, tasks }) => {
-    add('Lezen');
-    toggle(0);
-    toggle(0);
+  await check('Terugzetten', async ({ add, toggle, tasks }) => {
+    await add('Lezen');
+    await toggle(0);
+    await toggle(0);
     return tasks();
   }, [['Lezen', false]]);
 
-  await check('Status van gelijknamige taken afzonderlijk wijzigen', ({ add, toggle, tasks }) => {
-    add('Boodschappen doen');
-    add('Boodschappen doen');
-    toggle(1);
+  await check('Status van gelijknamige taken afzonderlijk wijzigen', async ({ add, toggle, tasks }) => {
+    await add('Boodschappen doen');
+    await add('Boodschappen doen');
+    await toggle(1);
     const completed = tasks();
-    toggle(1);
+    await toggle(1);
     return [completed, tasks()];
   }, [
     [['Boodschappen doen', false], ['Boodschappen doen', true]],
     [['Boodschappen doen', false], ['Boodschappen doen', false]],
   ]);
 
-  await check('Een van meerdere taken verwijderen', ({ add, toggle, remove, tasks }) => {
-    add('Lezen');
-    add('Wandelen');
-    toggle(0);
-    remove(0);
+  await check('Een van meerdere taken verwijderen', async ({ add, toggle, remove, tasks }) => {
+    await add('Lezen');
+    await add('Wandelen');
+    await toggle(0);
+    await remove(0);
     return tasks();
   }, [['Wandelen', false]]);
 
-  await check('Laatste taak verwijderen en opnieuw toevoegen', ({ doc, add, remove, tasks }) => {
-    add('Lezen');
-    remove(0);
+  await check('Laatste taak verwijderen en opnieuw toevoegen', async ({ doc, add, remove, tasks }) => {
+    await add('Lezen');
+    await remove(0);
     const empty = !doc.querySelector('#empty').hidden && tasks().length === 0;
-    add('Wandelen');
+    await add('Wandelen');
     return { empty, tasks: tasks() };
   }, { empty: true, tasks: [['Wandelen', false]] });
 
-  await check('Het voltooide exemplaar van twee gelijknamige taken verwijderen', ({
+  await check('Het voltooide exemplaar van twee gelijknamige taken verwijderen', async ({
     add, toggle, remove, tasks,
   }) => {
-    add('Boodschappen doen');
-    add('Boodschappen doen');
-    toggle(1);
-    remove(1);
+    await add('Boodschappen doen');
+    await add('Boodschappen doen');
+    await toggle(1);
+    await remove(1);
     return tasks();
   }, [['Boodschappen doen', false]]);
 
-  await check('Taken voorbereiden voor een browserherstart', ({ add, toggle, remove, tasks }) => {
-    add('Lezen');
-    toggle(0);
-    add('Wandelen');
-    toggle(1);
-    toggle(1);
-    add('Boodschappen doen');
-    remove(2);
+  await check('Taken voorbereiden voor een browserherstart', async ({ add, toggle, remove, tasks }) => {
+    await add('Lezen');
+    await toggle(0);
+    await add('Wandelen');
+    await toggle(1);
+    await toggle(1);
+    await add('Boodschappen doen');
+    await remove(2);
     return tasks();
   }, [['Lezen', true], ['Wandelen', false]]);
 
   await restartBrowser();
-  assert.deepEqual(await evaluate(`(${browserActions})(document).tasks()`), [
+  assert.deepEqual(await evaluate(`(${browserActions})(document, ${waitForStorage}).tasks()`), [
     ['Lezen', true], ['Wandelen', false],
   ]);
   console.log('OK Omschrijvingen, statussen en verwijdering na volledige Edge-herstart');
 
-  await check('Voorkeur voorbereiden voor een browserherstart', ({ add, toggle, chooseOrder, tasks }) => {
-    add('A');
-    add('B');
-    add('C');
-    toggle(1);
-    chooseOrder('open-first');
+  await check('Voorkeur voorbereiden voor een browserherstart', async ({ add, toggle, chooseOrder, tasks }) => {
+    await add('A');
+    await add('B');
+    await add('C');
+    await toggle(1);
+    await chooseOrder('open-first');
     return tasks();
   }, grouped);
   await restartBrowser();
-  assert.deepEqual(await evaluate(`(() => {
-    const { order, tasks } = (${browserActions})(document);
+  assert.deepEqual(await evaluate(`(async () => {
+    const { order, tasks } = (${browserActions})(document, ${waitForStorage});
     return [order.value, tasks()];
   })()`), ['open-first', grouped]);
   console.log('OK Volgordevoorkeur en taken na volledige Edge-herstart');
 
   await check('Alleen de gekozen gelijknamige taak wijzigen, met behoud van beide volgordes', async ({
-    doc, add, toggle, chooseOrder, tasks, reload, key,
+    doc, add, toggle, chooseOrder, tasks, reload, fixture, settled,
   }) => {
-    add('Lezen');
-    add('Lezen');
-    add('Wandelen');
-    toggle(0);
-    const original = JSON.parse(localStorage.getItem(key));
-    chooseOrder('open-first');
+    await add('Lezen');
+    await add('Lezen');
+    await add('Wandelen');
+    await toggle(0);
+    const original = (await fixture()).tasks;
+    await chooseOrder('open-first');
     const target = doc.querySelector('#tasks li:last-child');
     const targetId = target.dataset.id;
     target.querySelector('.task-edit').click();
@@ -767,13 +1261,14 @@ try {
     field.value = 'Hoofdstuk lezen';
     field.dispatchEvent(new doc.defaultView.Event('input'));
     save.click();
+    await settled();
     const grouped = tasks();
     const focusRestored = doc.activeElement.matches('.task-edit') &&
       doc.activeElement.closest('li').dataset.id === targetId;
     const editButtonsAvailable = [...doc.querySelectorAll('.task-edit')].every((button) => !button.disabled);
     const expectedStorage = [{ ...original[0], description: 'Hoofdstuk lezen' }, ...original.slice(1)];
-    const storageMatches = localStorage.getItem(key) === JSON.stringify(expectedStorage);
-    chooseOrder('insertion');
+    const storageMatches = JSON.stringify((await fixture()).tasks) === JSON.stringify(expectedStorage);
+    await chooseOrder('insertion');
     const insertion = tasks();
     const reopened = await reload();
     return { initiallyDisabled, grouped, insertion, reloaded: reopened.tasks(), focusRestored,
@@ -788,7 +1283,7 @@ try {
     storageMatches: true,
   });
   await restartBrowser();
-  assert.deepEqual(await evaluate(`(${browserActions})(document).tasks()`), [
+  assert.deepEqual(await evaluate(`(${browserActions})(document, ${waitForStorage}).tasks()`), [
     ['Hoofdstuk lezen', true], ['Lezen', false], ['Wandelen', false],
   ]);
   console.log('OK Gewijzigde omschrijving, statussen en volgorde na volledige Edge-herstart');
@@ -796,13 +1291,13 @@ try {
   for (const [name, fault, draft, message, writes] of [
     ['Lege bewerkinvoer', 'observe', '', 'Vul een taakomschrijving in.', []],
     ['Bewerkinvoer met alleen witruimte', 'observe', '   ', 'Vul een taakomschrijving in.', []],
-    ['Bewerken bij geweigerde schrijftoegang', 'write-denied', 'Nieuwe tekst', 'Lokaal bewaren is mislukt. De takenlijst is ongewijzigd.', ['setItem']],
-    ['Bewerken bij volle opslag', 'quota', 'Nieuwe tekst', 'Lokaal bewaren is mislukt. De takenlijst is ongewijzigd.', ['setItem']],
+    ['Bewerken bij geweigerde schrijftoegang', 'write-denied', 'Nieuwe tekst', 'Lokaal bewaren is mislukt. De takenlijst is ongewijzigd.', ['put']],
+    ['Bewerken bij volle opslag', 'quota', 'Nieuwe tekst', 'Lokaal bewaren is mislukt. De takenlijst is ongewijzigd.', ['put']],
   ]) {
     await check(name, async ({ open, key, inputValue }) => {
       const raw = '  [{"id":1,"description":"Lezen","completed":true},{"id":2,"description":"Wandelen","completed":false}]  ';
       localStorage.setItem(key, raw);
-      const { doc, tasks } = await open(inputValue.fault);
+      const { doc, tasks, settled } = await open(inputValue.fault);
       doc.querySelector('#tasks li:first-child .task-edit').click();
       const field = doc.querySelector('#edit-task-description');
       const save = doc.querySelector('.task-editor button[type=submit]');
@@ -810,6 +1305,7 @@ try {
       field.dispatchEvent(new doc.defaultView.Event('input'));
       const canSave = !save.disabled;
       save.click();
+      await settled();
       const feedback = doc.querySelector('#edit-task-error');
       const result = {
         canSave,
@@ -833,27 +1329,31 @@ try {
     }, { fault, draft });
   }
 
-  await check('Taakhandelingen rond een actieve bewerking', ({ doc, add, toggle, remove, chooseOrder, tasks }) => {
-    add('A');
-    add('B');
+  await check('Taakhandelingen rond een actieve bewerking', async ({ doc, add, toggle, remove, chooseOrder, tasks, settled }) => {
+    await add('A');
+    await add('B');
+    await add('C');
     doc.querySelector('#tasks li:first-child .task-edit').click();
     const field = doc.querySelector('#edit-task-description');
     field.value = 'A aangepast';
     field.dispatchEvent(new doc.defaultView.Event('input'));
-    add('C');
-    toggle(0);
-    chooseOrder('open-first');
-    remove(0);
+    await add('Niet toevoegen');
+    const addBlocked = doc.querySelector('.task-add').disabled && doc.querySelector('#task-form').hidden;
+    await toggle(0);
+    await chooseOrder('open-first');
+    await remove(0);
     const currentField = doc.querySelector('#edit-task-description');
     const state = {
       whileEditing: tasks(),
       draft: currentField.value,
       editedRow: currentField.closest('li').querySelector('.task-description').textContent,
       otherEditDisabled: doc.querySelector('#tasks li:first-child .task-edit').disabled,
+      addBlocked,
     };
     doc.querySelector('.task-editor button[type=submit]').click();
+    await settled();
     const grouped = tasks();
-    chooseOrder('insertion');
+    await chooseOrder('insertion');
     return { ...state, grouped, insertion: tasks(),
       remainingEditsEnabled: [...doc.querySelectorAll('.task-edit')].every(button => !button.disabled) };
   }, {
@@ -861,37 +1361,630 @@ try {
     draft: 'A aangepast',
     editedRow: 'A',
     otherEditDisabled: true,
+    addBlocked: true,
     grouped: [['C', false], ['A aangepast', true]],
     insertion: [['A aangepast', true], ['C', false]],
     remainingEditsEnabled: true,
   });
 
-  await check('Lege lijst voorbereiden voor een browserherstart', ({ add, remove, tasks }) => {
-    add('Lezen');
-    remove(0);
+  await check('Lege lijst voorbereiden voor een browserherstart', async ({ add, remove, tasks }) => {
+    await add('Lezen');
+    await remove(0);
     return tasks();
   }, []);
   await restartBrowser();
-  assert.deepEqual(await evaluate(`(() => {
-    const page = (${browserActions})(document);
+  assert.deepEqual(await evaluate(`(async () => {
+    const page = (${browserActions})(document, ${waitForStorage});
     const empty = !document.querySelector('#empty').hidden && page.tasks().length === 0;
-    const savedEmpty = localStorage.getItem(${JSON.stringify(storageKey)}) === '[]';
-    page.add('Wandelen');
+    const savedEmpty = (await (${fixtureState})()).tasks.length === 0;
+    await page.add('Wandelen');
     return [empty, savedEmpty, page.tasks()];
   })()`), [true, true, [['Wandelen', false]]]);
   console.log('OK Lege lijst en opnieuw toevoegen na volledige Edge-herstart');
+
+  const rubrics = [
+    { id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false },
+    { id: 'werk', name: 'Werk', color: 'blue', collapsed: false },
+    { id: 'leeg', name: 'Leeg', color: 'green', collapsed: false },
+  ];
+  const rubricTasks = [
+    { id: 1, description: 'A', completed: true, rubricId: 'niet-ingedeeld' },
+    { id: 2, description: 'B', completed: false, rubricId: 'werk' },
+    { id: 3, description: 'C', completed: false, rubricId: 'niet-ingedeeld' },
+    { id: 4, description: 'D', completed: true, rubricId: 'werk' },
+    { id: 5, description: 'E', completed: false, rubricId: 'werk' },
+  ];
+  const emptyRubric = ['Leeg', 'green', 'true', '○ 0', '✓ 0', [], false];
+  const afterCollapse = [
+    ['Niet ingedeeld', 'gray', 'true', '○ 1', '✓ 1', ['C', 'A'], false],
+    ['Werk', 'blue', 'false', '○ 1', '✓ 2', ['E', 'B', 'D'], true],
+    emptyRubric,
+  ];
+  await check('Rubrieken tonen, sorteren, tellen en onafhankelijk inklappen', async ({
+    open, reload, fixture, inputValue, summarizeRubrics,
+  }) => {
+    await fixture('write', inputValue);
+    const page = await open();
+    const insertion = summarizeRubrics(page.doc);
+    await page.chooseOrder('open-first');
+    const grouped = summarizeRubrics(page.doc);
+    await page.toggle(2);
+    page.doc.querySelector('[data-rubric-id="werk"] .rubric-toggle').click();
+    await page.settled();
+    const collapsed = summarizeRubrics(page.doc);
+    const reloaded = summarizeRubrics((await reload()).doc);
+    return [insertion, grouped, collapsed, reloaded];
+  }, [[
+    ['Niet ingedeeld', 'gray', 'true', '○ 1', '✓ 1', ['A', 'C'], false],
+    ['Werk', 'blue', 'true', '○ 2', '✓ 1', ['B', 'D', 'E'], false],
+    emptyRubric,
+  ], [
+    ['Niet ingedeeld', 'gray', 'true', '○ 1', '✓ 1', ['C', 'A'], false],
+    ['Werk', 'blue', 'true', '○ 2', '✓ 1', ['B', 'E', 'D'], false],
+    emptyRubric,
+  ], afterCollapse, afterCollapse], { version: 2, revision: 1, initialOrder: 'insertion', rubrics, tasks: rubricTasks });
+  await restartBrowser();
+  assert.deepEqual(await evaluate(`(${rubricSummary})(document)`), afterCollapse);
+  console.log('OK Inklapstand, kleuren, aantallen en taakvolgorde na volledige Edge-herstart');
+
+  const managementState = { version: 2, revision: 1, initialOrder: 'insertion', rubrics, tasks: rubricTasks };
+  await check('Rubrieken dagelijks en in beheer aanmaken, hernoemen en valideren', async ({
+    open, fixture, inputValue,
+  }) => {
+    await fixture('write', inputValue);
+    const { doc, settled } = await open();
+    const find = (selector) => doc.querySelector(selector);
+    const field = find('#rubric-name');
+    const names = () => [...doc.querySelectorAll('.rubric-name')].map((node) => node.textContent);
+    async function submit(name) {
+      field.value = name;
+      field.dispatchEvent(new doc.defaultView.Event('input'));
+      find('#save-rubric').click();
+      await settled();
+    }
+    const invalidNames = [
+      ['', 'Vul een rubrieknaam in.'],
+      ['   ', 'Vul een rubrieknaam in.'],
+      [' wErK ', 'Deze rubrieknaam bestaat al.'],
+      [' NIET INGEDEELD ', 'Deze rubrieknaam bestaat al.'],
+    ];
+    async function verifyRejection() {
+      const before = JSON.stringify(await fixture());
+      const messages = [];
+      for (const [invalid] of invalidNames) {
+        await submit(invalid);
+        messages.push(find('#rubric-form-error').hidden ? '' : find('#rubric-form-error').textContent);
+      }
+      return [messages, JSON.stringify(await fixture()) === before, !find('#rubric-form').hidden];
+    }
+    find('#add-rubric').click();
+    const invalidCreate = await verifyRejection();
+    await submit(' Dagelijks ');
+    const daily = [names(), find('.rubric:last-child .rubric-toggle').getAttribute('aria-expanded')];
+    find('#manage-rubrics').click();
+    const managerOpen = !find('#rubric-management').hidden && find('#daily-view').hidden;
+    const standard = '[data-rubric-id="niet-ingedeeld"]';
+    const protectedDefault = !find(`#managed-rubrics ${standard} [data-action=rename]`) &&
+      !find(`#managed-rubrics ${standard} [data-action=delete]`);
+    find('#add-rubric').click();
+    await submit('Beheer');
+    const created = (await fixture()).rubrics.at(-1);
+    find('#managed-rubrics [data-rubric-id="leeg"] [data-action=rename]').click();
+    const invalidRename = await verifyRejection();
+    find('#cancel-rubric').click();
+    find('#managed-rubrics [data-rubric-id="werk"] [data-action=rename]').click();
+    field.value = 'Concept Kantoor';
+    field.dispatchEvent(new doc.defaultView.Event('input'));
+    const other = find('#managed-rubrics [data-rubric-id="leeg"] [data-action=rename]');
+    other.click();
+    find('#add-rubric').click();
+    const draftKept = [other.disabled, find('#add-rubric').disabled, field.value, field === doc.activeElement];
+    await submit('Kantoor');
+    const stored = await fixture();
+    find('#manage-rubrics').click();
+    const positionKept = names();
+    return {
+      invalidCreate, invalidRename, daily, managerOpen, protectedDefault,
+      newInManagement: [created.name, created.collapsed], draftKept, positionKept,
+      taskLinks: stored.tasks.map(task => [task.id, task.rubricId]),
+    };
+  }, {
+    invalidCreate: [['Vul een rubrieknaam in.', 'Vul een rubrieknaam in.', 'Deze rubrieknaam bestaat al.', 'Deze rubrieknaam bestaat al.'], true, true],
+    invalidRename: [['Vul een rubrieknaam in.', 'Vul een rubrieknaam in.', 'Deze rubrieknaam bestaat al.', 'Deze rubrieknaam bestaat al.'], true, true],
+    daily: [['Niet ingedeeld', 'Werk', 'Leeg', 'Dagelijks'], 'true'], managerOpen: true, protectedDefault: true,
+    newInManagement: ['Beheer', false], draftKept: [true, true, 'Concept Kantoor', true],
+    positionKept: ['Niet ingedeeld', 'Kantoor', 'Leeg', 'Dagelijks', 'Beheer'],
+    taskLinks: [[1, 'niet-ingedeeld'], [2, 'werk'], [3, 'niet-ingedeeld'], [4, 'werk'], [5, 'werk']],
+  }, managementState);
+
+  await check('Palet, verslepen, alternatieve volgorde, focus en herstel bij rubriekbeheer', async ({
+    open, reload, fixture, inputValue, summarizeRubrics,
+  }) => {
+    await fixture('write', inputValue);
+    const { doc, settled } = await open();
+    const find = (selector) => doc.querySelector(selector);
+    const managedOrder = () => [...doc.querySelectorAll('#managed-rubrics li')].map(row => row.dataset.rubricId);
+    const row = (id) => find(`#managed-rubrics [data-rubric-id="${id}"]`);
+    const initialGray = find('#tasks [data-rubric-id="niet-ingedeeld"] .rubric-heading').dataset.color;
+    find('#manage-rubrics').click();
+    const palette = [...row('niet-ingedeeld').querySelector('select').options].map(option => option.textContent);
+    for (const [id, value] of [['niet-ingedeeld', 'orange'], ['werk', 'purple']]) {
+      const select = row(id).querySelector('select');
+      select.value = value;
+      select.dispatchEvent(new doc.defaultView.Event('change'));
+      await settled();
+    }
+    const paletteSelect = row('werk').querySelector('select');
+    const prototype = doc.defaultView.IDBObjectStore.prototype;
+    const put = prototype.put;
+    prototype.put = () => { throw new doc.defaultView.DOMException('Opslag vol', 'QuotaExceededError'); };
+    paletteSelect.value = 'red';
+    paletteSelect.dispatchEvent(new doc.defaultView.Event('change'));
+    await settled();
+    prototype.put = put;
+    const previousColorKept = [paletteSelect.value, !find('#storage-error').hidden];
+    row('werk').querySelector('[data-action=up]').click();
+    await settled();
+    const viaButtons = managedOrder();
+    const focusedAfterMove = doc.activeElement.closest('li').dataset.rubricId;
+    const announced = find('#rubric-position').textContent;
+    row('werk').querySelector('[data-action=down]').click();
+    await settled();
+    const transfer = new doc.defaultView.DataTransfer();
+    row('werk').querySelector('.rubric-drag').dispatchEvent(new doc.defaultView.DragEvent('dragstart', {
+      bubbles: true, cancelable: true, dataTransfer: transfer,
+    }));
+    row('niet-ingedeeld').dispatchEvent(new doc.defaultView.DragEvent('drop', {
+      bubbles: true, cancelable: true, dataTransfer: transfer,
+    }));
+    await settled();
+    const viaDrag = managedOrder();
+    const focusedAfterDrop = doc.activeElement.closest('li').dataset.rubricId;
+    const stored = (await fixture()).rubrics.map(rubric => [rubric.id, rubric.color]);
+    find('#manage-rubrics').click();
+    const daily = summarizeRubrics(doc).map(([name, color]) => [name, color]);
+    const reopened = summarizeRubrics((await reload()).doc).map(([name, color]) => [name, color]);
+    return { initialGray, palette, previousColorKept, viaButtons, focusedAfterMove, announced, viaDrag, focusedAfterDrop, stored, daily, reopened };
+  }, {
+    initialGray: 'gray', palette: ['Grijs', 'Blauw', 'Groen', 'Oranje', 'Rood', 'Paars', 'Petrol', 'Roze'],
+    previousColorKept: ['purple', true],
+    viaButtons: ['werk', 'niet-ingedeeld', 'leeg'], focusedAfterMove: 'werk', announced: 'Werk, positie 1 van 3.',
+    viaDrag: ['werk', 'niet-ingedeeld', 'leeg'], focusedAfterDrop: 'werk',
+    stored: [['werk', 'purple'], ['niet-ingedeeld', 'orange'], ['leeg', 'green']],
+    daily: [['Werk', 'purple'], ['Niet ingedeeld', 'orange'], ['Leeg', 'green']],
+    reopened: [['Werk', 'purple'], ['Niet ingedeeld', 'orange'], ['Leeg', 'green']],
+  }, managementState);
+  await restartBrowser();
+  assert.deepEqual(await evaluate(`(${rubricSummary})(document).map(([name, color]) => [name, color])`), [
+    ['Werk', 'purple'], ['Niet ingedeeld', 'orange'], ['Leeg', 'green'],
+  ]);
+  console.log('OK Rubriekkleuren en volgorde na volledig sluiten en heropenen');
+
+  const deleteFixture = { ...managementState, tasks: [
+    { id: 8, description: 'B', completed: true, rubricId: 'werk' },
+    { id: 3, description: 'A', completed: false, rubricId: 'niet-ingedeeld' },
+    { id: 2, description: 'C', completed: false, rubricId: 'werk' },
+  ] };
+  await check('Verwijdering annuleert schoon en bevestiging zet taken geordend terug', async ({
+    open, fixture, inputValue, summarizeRubrics,
+  }) => {
+    await fixture('write', inputValue);
+    const page = await open();
+    const find = (selector) => page.doc.querySelector(selector);
+    const deleteButton = '#managed-rubrics [data-rubric-id="werk"] [data-action=delete]';
+    find('#manage-rubrics').click();
+    find(deleteButton).click();
+    const confirmation = !find('#rubric-confirmation').hidden &&
+      find('#rubric-confirmation').textContent.includes('De taken gaan naar Niet ingedeeld.');
+    find('#cancel-rubric').click();
+    const unchanged = JSON.stringify(await fixture()) === JSON.stringify(inputValue);
+    find(deleteButton).click();
+    find('#save-rubric').click();
+    await page.settled();
+    const removed = !find('#managed-rubrics [data-rubric-id="werk"]');
+    find('#manage-rubrics').click();
+    const insertion = page.tasks();
+    const counts = summarizeRubrics(page.doc)[0].slice(3, 5);
+    await page.chooseOrder('open-first');
+    const grouped = page.tasks();
+    const persisted = (await fixture()).tasks.map(task => [task.id, task.rubricId, task.completed]);
+    return { confirmation, unchanged, removed, insertion, counts, grouped, persisted };
+  }, {
+    confirmation: true, unchanged: true, removed: true,
+    insertion: [['A', false], ['B', true], ['C', false]], counts: ['○ 2', '✓ 1'],
+    grouped: [['A', false], ['C', false], ['B', true]],
+    persisted: [[3, 'niet-ingedeeld', false], [8, 'niet-ingedeeld', true], [2, 'niet-ingedeeld', false]],
+  }, deleteFixture);
+
+  for (const fault of ['write-denied', 'quota']) {
+    await check(`Gevulde rubriek en taken blijven intact bij verwijderfout: ${fault}`, async ({
+      open, fixture, inputValue, summarizeRubrics,
+    }) => {
+      await fixture('write', inputValue.state);
+      const page = await open(inputValue.fault);
+      const before = summarizeRubrics(page.doc);
+      const raw = JSON.stringify(await fixture());
+      const find = (selector) => page.doc.querySelector(selector);
+      find('#manage-rubrics').click();
+      find('#managed-rubrics [data-rubric-id="werk"] [data-action=delete]').click();
+      find('#save-rubric').click();
+      await page.settled();
+      const afterFailure = [!find('#rubric-form').hidden, !find('#rubric-form-error').hidden &&
+        find('#rubric-form-error').textContent.includes('Lokaal bewaren is mislukt'),
+        !!find('#managed-rubrics [data-rubric-id="werk"]'), JSON.stringify(await fixture()) === raw];
+      const reopened = await open();
+      return [afterFailure, JSON.stringify(before) === JSON.stringify(summarizeRubrics(reopened.doc)),
+        JSON.stringify(await fixture()) === raw];
+    }, [[true, true, true, true], true, true], { fault, state: deleteFixture });
+  }
+
+  const taskFormState = {
+    ...managementState,
+    rubrics: rubrics.map((rubric) => rubric.id === 'leeg' ? { ...rubric, collapsed: true } : rubric),
+  };
+  await check('Toevoegen binnen een rubriek, conceptblokkering, annuleren en invoercontrole', async ({
+    open, fixture, inputValue,
+  }) => {
+    await fixture('write', inputValue);
+    const { doc, settled } = await open();
+    const part = (id, selector) => doc.querySelector(`[data-rubric-id="${id}"] ${selector}`);
+    const plus = (id) => part(id, '.task-add');
+    const fold = (id) => part(id, '.rubric-toggle');
+    const form = doc.querySelector('#task-form');
+    const field = doc.querySelector('#description');
+    const submit = form.querySelector('button[type=submit]');
+    const cancel = doc.querySelector('#cancel-add-task');
+    const setName = (value) => {
+      field.value = value;
+      field.dispatchEvent(new doc.defaultView.Event('input'));
+    };
+    const before = [form.hidden, fold('leeg').getAttribute('aria-expanded')];
+    plus('leeg').click();
+    setName('Concept');
+    const blockedButtons = [plus('werk'), fold('leeg'), doc.querySelector('.task-edit'),
+      doc.querySelector('#manage-rubrics'), doc.querySelector('#add-rubric')];
+    for (const button of blockedButtons) button.click();
+    const during = [form.closest('.rubric').dataset.rubricId, fold('leeg').getAttribute('aria-expanded'),
+      field.value, plus('werk').disabled, fold('leeg').disabled, doc.querySelector('.task-edit').disabled];
+    cancel.click();
+    const collapsed = [form.hidden, fold('leeg').getAttribute('aria-expanded'), plus('werk').disabled,
+      doc.activeElement === plus('leeg'), (await fixture()).revision];
+    plus('werk').click();
+    cancel.click();
+    const expanded = fold('werk').getAttribute('aria-expanded');
+    plus('leeg').click();
+    const invalid = [];
+    for (const value of ['', '   ']) {
+      setName(value);
+      submit.click();
+      invalid.push(!form.hidden && doc.querySelector('#input-error').textContent === 'Vul een taakomschrijving in.');
+    }
+    setName('Nieuw in Leeg');
+    submit.click();
+    await settled();
+    const saved = await fixture();
+    return [before, during, collapsed, expanded, invalid, form.hidden, fold('leeg').getAttribute('aria-expanded'),
+      part('leeg', '.task-description').textContent, part('leeg', '.rubric-open').textContent,
+      saved.tasks.at(-1).rubricId, plus('werk').disabled];
+  }, [[true, 'false'], ['leeg', 'true', 'Concept', true, true, true], [true, 'false', false, true, 1],
+    'true', [true, true], true, 'true', 'Nieuw in Leeg', '○ 1', 'leeg', false], taskFormState);
+
+  await check('Geweigerde toevoeging behoudt concept en laat de opgeslagen rubriek intact', async ({
+    open, fixture, inputValue,
+  }) => {
+    await fixture('write', inputValue);
+    const page = await open('write-denied');
+    await page.add('Concept in Leeg', 'leeg');
+    const field = page.doc.querySelector('#description');
+    const state = await fixture();
+    return [field.value, field.closest('.rubric').dataset.rubricId,
+      page.doc.querySelector('#storage-error').textContent.length > 0,
+      JSON.stringify(state) === JSON.stringify(inputValue)];
+  }, ['Concept in Leeg', 'leeg', true, true], taskFormState);
+
+  const moveState = {
+    ...taskFormState,
+    tasks: [
+      { id: 1, description: 'Offerte', completed: false, rubricId: 'werk' },
+      { id: 2, description: 'Offerte', completed: true, rubricId: 'werk' },
+      { id: 3, description: 'A', completed: true, rubricId: 'leeg' },
+      { id: 4, description: 'B', completed: false, rubricId: 'leeg' },
+      { id: 5, description: 'C', completed: true, rubricId: 'leeg' },
+    ],
+  };
+  await check('Alleen rubriek wijzigen behoudt taakidentiteit, tekst en status', async ({ open, fixture, inputValue }) => {
+    await fixture('write', inputValue);
+    const { doc, settled } = await open();
+    const selectRubric = (id) => {
+      doc.querySelector('[data-id="2"] .task-edit').click();
+      const choice = doc.querySelector('#edit-task-rubric');
+      choice.value = id;
+      choice.dispatchEvent(new doc.defaultView.Event('change'));
+    };
+    const save = async () => {
+      doc.querySelector('.task-editor button[type=submit]').click();
+      await settled();
+    };
+    selectRubric('leeg');
+    await save();
+    const { tasks } = await fixture();
+    const order = [...doc.querySelectorAll('[data-rubric-id="leeg"] li')].map((row) => row.dataset.id);
+    selectRubric('niet-ingedeeld');
+    doc.querySelector('.task-editor-actions button[type=button]').click();
+    const afterCancel = doc.querySelector('[data-id="2"]').closest('.rubric').dataset.rubricId;
+    selectRubric('niet-ingedeeld');
+    await save();
+    return [tasks[0], tasks.at(-1), order, afterCancel, (await fixture()).tasks.at(-1)];
+  }, [moveState.tasks[0], { ...moveState.tasks[1], rubricId: 'leeg' }, ['3', '4', '5', '2'], 'leeg',
+    { ...moveState.tasks[1], rubricId: 'niet-ingedeeld' }], moveState);
+
+  await check('Annuleren en een schrijffout verplaatsen de taak niet', async ({ open, fixture, inputValue }) => {
+    await fixture('write', inputValue);
+    const { doc, settled } = await open('write-denied');
+    const edit = () => {
+      doc.querySelector('[data-id="2"] .task-edit').click();
+      const field = doc.querySelector('#edit-task-description');
+      const choice = doc.querySelector('#edit-task-rubric');
+      field.value = 'Offerte versturen';
+      field.dispatchEvent(new doc.defaultView.Event('input'));
+      choice.value = 'leeg';
+      choice.dispatchEvent(new doc.defaultView.Event('change'));
+      return [field, choice];
+    };
+    edit();
+    doc.querySelector('.task-editor-actions button[type=button]').click();
+    const cancelled = [doc.querySelector('[data-id="2"] .task-description').textContent,
+      doc.querySelector('[data-rubric-id="leeg"] .rubric-toggle').getAttribute('aria-expanded')];
+    const [field, choice] = edit();
+    doc.querySelector('.task-editor button[type=submit]').click();
+    await settled();
+    return [cancelled, field.value, choice.value, field.isConnected,
+      doc.querySelector('#edit-task-error').textContent.length > 0,
+      doc.querySelector('[data-rubric-id="leeg"] .rubric-toggle').getAttribute('aria-expanded'),
+      JSON.stringify(await fixture()) === JSON.stringify(inputValue)];
+  }, [['Offerte', 'false'], 'Offerte versturen', 'leeg', true, true, 'false', true], moveState);
+
+  await check('Tekst en rubriek tegelijk wijzigen, volgordes, aantallen en focus', async ({
+    open, fixture, inputValue, summarizeRubrics,
+  }) => {
+    await fixture('write', inputValue);
+    const page = await open();
+    const { doc } = page;
+    await page.chooseOrder('open-first');
+    doc.querySelector('[data-id="2"] .task-edit').click();
+    const field = doc.querySelector('#edit-task-description');
+    const choice = doc.querySelector('#edit-task-rubric');
+    field.value = 'Offerte versturen';
+    field.dispatchEvent(new doc.defaultView.Event('input'));
+    choice.value = 'leeg';
+    choice.dispatchEvent(new doc.defaultView.Event('change'));
+    const blocked = [...doc.querySelectorAll('.task-add, #manage-rubrics, #add-rubric, [data-rubric-id="werk"] .rubric-toggle')];
+    blocked.forEach((button) => button.click());
+    const during = [blocked.every((button) => button.disabled), field.value, choice.value];
+    doc.querySelector('.task-editor button[type=submit]').click();
+    await page.settled();
+    const moved = doc.querySelector('[data-rubric-id="leeg"] [data-id="2"]');
+    const focus = doc.activeElement === moved.querySelector('.task-edit');
+    const grouped = summarizeRubrics(doc);
+    return [during, focus, moved.querySelector('input[type=checkbox]').checked, grouped];
+  }, [[true, 'Offerte versturen', 'leeg'], true, true, [
+    ['Niet ingedeeld', 'gray', 'true', '○ 0', '✓ 0', [], false],
+    ['Werk', 'blue', 'true', '○ 1', '✓ 0', ['Offerte'], false],
+    ['Leeg', 'green', 'true', '○ 1', '✓ 3', ['B', 'A', 'C', 'Offerte versturen'], false],
+  ]], moveState);
+  await restartBrowser();
+  await reloadTab(socket);
+  const movedRows = `Array.from(document.querySelectorAll('[data-rubric-id="leeg"] li'), (row) => [
+    row.dataset.id, row.querySelector('.task-description').textContent, row.querySelector('input[type=checkbox]').checked,
+    row.closest('.rubric').querySelector('.rubric-toggle').getAttribute('aria-expanded')
+  ])`;
+  const moved = ['2', 'Offerte versturen', true, 'true'];
+  assert.equal(await evaluate("document.querySelector('#task-order').value"), 'open-first');
+  assert.deepEqual(await evaluate(movedRows), [['4', 'B', false, 'true'], ['3', 'A', true, 'true'],
+    ['5', 'C', true, 'true'], moved]);
+  await evaluate(`(${browserActions})(document, ${waitForStorage}).chooseOrder('insertion')`);
+  assert.deepEqual(await evaluate(movedRows), [['3', 'A', true, 'true'], ['4', 'B', false, 'true'],
+    ['5', 'C', true, 'true'], moved]);
+  console.log('OK Verplaatste en hernoemde taak na volledige Edge-herstart');
+
+  for (const choice of ['behouden', 'eigen concept', 'nieuw conflict']) await checkEditConflict(choice);
+  await checkTabWrites({ concurrent: false });
+  await checkTabWrites({ concurrent: true });
   await checkInterface(1366, false);
   await checkInterface(320, true);
-} finally {
-  socket?.close();
-  if (edge?.pid && edge.exitCode === null) {
-    const closed = once(edge, 'exit');
-    edge.kill();
-    await closed;
+  await checkMobileMigration();
+  await checkVersionRollback();
+}
+
+async function checkMobileMigration() {
+  const legacy = [
+    { id: 11, description: 'Bestaande voltooide taak', completed: true },
+    { id: 12, description: 'Bestaande open taak', completed: false },
+  ];
+  const name = 'Vakantievoorbereidingsrubriek'.repeat(6);
+  const description = 'Vakantievoorbereidingscontrole'.repeat(8);
+  const mobile = async () => {
+    await browserCommand('Emulation.setDeviceMetricsOverride', {
+      width: 320, height: 850, deviceScaleFactor: 1, mobile: true,
+    });
+    await browserCommand('Emulation.setTouchEmulationEnabled', { enabled: true });
+  };
+  const tap = async (selector) => {
+    const point = await evaluate(`(() => {
+      const target = document.querySelector(${JSON.stringify(selector)});
+      target.scrollIntoView({ block: 'center' });
+      const rect = target.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    })()`);
+    await browserCommand('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await browserCommand('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await evaluate(`(${waitForStorage})()`);
+  };
+  await evaluate(`(async () => {
+    await (${fixtureState})('clear');
+    localStorage.removeItem(${JSON.stringify(stateKey)});
+    localStorage.removeItem(${JSON.stringify(taskOrderKey)});
+    localStorage.removeItem(${JSON.stringify(legacyOrderKey)});
+    localStorage.setItem(${JSON.stringify(storageKey)}, ${JSON.stringify(JSON.stringify(legacy))});
+  })()`);
+  await mobile();
+  await reloadTab(socket);
+  const summary = () => evaluate(`(${rubricSummary})(document)`);
+  const defaultRubric = ['Niet ingedeeld', 'gray', 'true', '○ 1', '✓ 1', legacy.map(task => task.description), false];
+  assert.deepEqual(await summary(), [defaultRubric]);
+  await tap('#add-rubric');
+  await browserCommand('Input.insertText', { text: name });
+  await tap('#save-rubric');
+  await tap('.rubric:last-child .task-add');
+  await browserCommand('Input.insertText', { text: description });
+  await tap('#task-form button[type=submit]');
+  await tap('[data-id="11"] .task-edit');
+  await evaluate(`(() => {
+    const choice = document.querySelector('#edit-task-rubric');
+    choice.selectedIndex = 1;
+    choice.dispatchEvent(new Event('change'));
+  })()`);
+  await tap('.task-editor button[type=submit]');
+  assert.equal(await evaluate("document.activeElement.matches('[data-id=\"11\"] .task-edit')"), true);
+  const narrowControls = ['.rubric-toggle', '.task-add', '.rubric-open', '.rubric-completed']
+    .map(selector => `.rubric:last-child ${selector}`).join(', ');
+  assert.equal(await evaluate(`document.documentElement.scrollWidth === 320 &&
+    [...document.querySelectorAll(${JSON.stringify(narrowControls)})].every(control => {
+      const rect = control.getBoundingClientRect();
+      return rect.width > 0 && rect.left >= 0 && rect.right <= 320;
+    })`), true);
+  const moved = [description, legacy[0].description];
+  const open = [name, 'gray', 'true', '○ 1', '✓ 1', moved, false];
+  const remaining = ['Niet ingedeeld', 'gray', 'true', '○ 1', '✓ 0', [legacy[1].description], false];
+  assert.deepEqual(await summary(), [remaining, open]);
+  await tap('.rubric:last-child .rubric-toggle');
+  await restartBrowser();
+  await mobile();
+  assert.deepEqual(await summary(), [remaining, [name, 'gray', 'false', '○ 1', '✓ 1', moved, true]]);
+  await tap('.rubric:last-child .rubric-toggle');
+  assert.deepEqual(await summary(), [remaining, open]);
+  console.log('OK Volledige aanraakroute op 320 CSS-pixels met oude taken, lange tekst en Edge-herstart');
+}
+
+async function checkVersionRollback() {
+  const previousCommit = '3e6837f';
+  const assets = [['/', 'index.html', 'text/html'], ['/app.js', 'app.js', 'text/javascript'], ['/style.css', 'style.css', 'text/css']];
+  const root = new URL('../', import.meta.url);
+  const versions = await Promise.all(['previous', 'rubrics'].map(async (version) =>
+    new Map(await Promise.all(assets.map(async ([path, file, contentType]) => [path, {
+      contentType,
+      body: version === 'previous'
+        ? execFileSync('git', ['show', `${previousCommit}:app/${file}`], { cwd: root })
+        : await readFile(new URL(`app/${file}`, root)),
+    }])))));
+  let version = versions[0];
+  const server = createServer((request, response) => {
+    const asset = version.get(request.url);
+    if (!asset) return response.writeHead(404).end();
+    response.writeHead(200, {
+      'Content-Type': `${asset.contentType}; charset=utf-8`,
+      'Cache-Control': 'no-store',
+    }).end(asset.body);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const testUrl = `http://127.0.0.1:${server.address().port}/`;
+    const openVersion = async (index) => {
+      version = versions[index];
+      const previousLoad = await evaluate('performance.timeOrigin');
+      await browserCommand('Page.navigate', { url: testUrl });
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (await evaluate(`location.href === ${JSON.stringify(testUrl)} &&
+          performance.timeOrigin !== ${previousLoad} && document.readyState === 'complete' &&
+          Boolean(document.querySelector('#manage-rubrics')) === ${index === 1} &&
+          !document.querySelector('[aria-busy=true]')`)) return;
+        await delay(100);
+      }
+      throw new Error('De gekozen appversie is niet geladen.');
+    };
+    const add = (value, selector = '#task-form') => evaluate(`(async () => {
+      const target = document.querySelector(${JSON.stringify(selector)});
+      target.querySelector('input').value = ${JSON.stringify(value)};
+      target.querySelector('button[type=submit]').click();
+      await (${waitForStorage})();
+    })()`);
+    const raw = () => evaluate(`localStorage.getItem(${JSON.stringify(storageKey)})`);
+    const rows = () => evaluate(`Array.from(document.querySelectorAll('#tasks li'), row => [
+      row.querySelector('.task-description').textContent, row.querySelector('input').checked
+    ])`);
+    await openVersion(0);
+    await add('Bestaande taak vóór de update');
+    await evaluate("document.querySelector('#tasks input[type=checkbox]').click()");
+    const before = await raw();
+    const baseline = [['Bestaande taak vóór de update', true]];
+    assert.deepEqual(await rows(), baseline);
+
+    await openVersion(1);
+    assert.deepEqual(await rows(), baseline);
+    await evaluate("document.querySelector('#add-rubric').click()");
+    await add('Vakantie', '#rubric-form');
+    await evaluate("document.querySelector('.rubric:last-child .task-add').click()");
+    await add('Paspoort controleren');
+    const current = await evaluate(`(${rubricSummary})(document)`);
+    assert.deepEqual(current, [
+      ['Niet ingedeeld', 'gray', 'true', '○ 0', '✓ 1', [baseline[0][0]], false],
+      ['Vakantie', 'gray', 'true', '○ 1', '✓ 0', ['Paspoort controleren'], false],
+    ]);
+
+    await openVersion(0);
+    assert.equal(await raw(), before, 'De oude lijst blijft byte voor byte gelijk vóór de proefwijziging');
+    assert.deepEqual(await rows(), baseline);
+    await add('Koffer wegen');
+    assert.deepEqual(await rows(), [...baseline, ['Koffer wegen', false]]);
+    const changed = await raw();
+    assert.notEqual(changed, before);
+
+    await openVersion(1);
+    assert.deepEqual(await evaluate(`(${rubricSummary})(document)`), current);
+    assert.equal(await raw(), changed);
+    console.log(`OK Versiewissel met ${previousCommit} op één testadres: oude opslag intact, eigen taak en indeling hersteld`);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
+}
+
+try {
+  const repeats = Number(process.env.TAKENLIJST_STORAGE_PROBE_RUNS ?? 0);
+  if (repeats > 0) {
+    await openBrowser();
+    const failures = [];
+    for (let attempt = 1; attempt <= repeats; attempt++) {
+      for (const concurrent of [false, true]) {
+        try {
+          await checkTabWrites({ concurrent, attempt });
+        } catch (error) {
+          console.error(error);
+          failures.push(error);
+        }
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Een of meer gerichte opslagproeven zijn mislukt.');
+  } else {
+    await runBrowserSuite();
+  }
+} finally {
+  if (edge?.pid && edge.exitCode === null && edge.signalCode === null) {
+    try {
+      await closeBrowser((step) => console.log(`Opruimen: ${step}`));
+    } finally {
+      socket?.close();
+      browserSocket?.close();
+      if (edge.exitCode === null && edge.signalCode === null) edge.kill();
+    }
+  }
+  socket?.close();
+  browserSocket?.close();
   const resolvedProfile = await realpath(profile);
   if (dirname(resolvedProfile) !== tempRoot || !basename(resolvedProfile).startsWith('takenlijst-test-')) {
     throw new Error('Het testprofiel ligt buiten de verwachte tijdelijke map.');
   }
   await rm(resolvedProfile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  console.log('Opruimen: tijdelijk Edge-profiel verwijderd');
 }

@@ -7,32 +7,125 @@ const taskOrder = document.querySelector('#task-order');
 const taskOrderError = document.querySelector('#task-order-error');
 const list = document.querySelector('#tasks');
 const empty = document.querySelector('#empty');
-const storageKey = 'takenlijst:v1';
-const taskOrderKey = 'takenlijst:volgorde';
+const dailyView = document.querySelector('#daily-view');
+const manageRubrics = document.querySelector('#manage-rubrics');
+const addRubric = document.querySelector('#add-rubric');
+const management = document.querySelector('#rubric-management');
+const managedRubrics = document.querySelector('#managed-rubrics');
+const rubricPosition = document.querySelector('#rubric-position');
+const rubricForm = document.querySelector('#rubric-form');
+const rubricNameField = document.querySelector('#rubric-name-field');
+const rubricName = document.querySelector('#rubric-name');
+const rubricConfirmation = document.querySelector('#rubric-confirmation');
+const rubricFormError = document.querySelector('#rubric-form-error');
+const saveRubric = document.querySelector('#save-rubric');
+const cancelRubric = document.querySelector('#cancel-rubric');
+const legacyStorageKey = 'takenlijst:v1';
+const legacyOrderKey = 'takenlijst:volgorde';
+const phaseOneStorageKey = 'takenlijst:v2';
+const taskOrderKey = 'takenlijst:volgorde:v2';
+const databaseName = 'takenlijst';
+const stateStore = 'toestand';
+const stateKey = 'takenlijst';
+const defaultRubricId = 'niet-ingedeeld';
+const rubricColors = new Map([
+  ['gray', 'Grijs'], ['blue', 'Blauw'], ['green', 'Groen'], ['orange', 'Oranje'],
+  ['red', 'Rood'], ['purple', 'Paars'], ['teal', 'Petrol'], ['pink', 'Roze'],
+]);
 const storageErrorMessage = 'Lokaal bewaren is mislukt. De takenlijst is ongewijzigd.';
+const conflictMessage = 'De takenlijst is in een ander tabblad gewijzigd. Je wijziging is niet opgeslagen.';
 let tasks = new Map();
+let rubrics = [{ id: defaultRubricId, name: 'Niet ingedeeld', color: 'gray', collapsed: false }];
+let database;
+let storedRevision = null;
+let importedState;
+let importedValues;
+let initialOrder = 'insertion';
 let displayOrder = 'insertion';
 let loadFailed = false;
+let saving = false;
 let nextTaskId = 1;
 let activeEdit = null;
+let activeAdd = null;
+let rubricEdit = null;
+let draggedRubricId = null;
 
-function loadTasks() {
+function openDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(databaseName, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(stateStore);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function readState() {
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(stateStore);
+    const request = transaction.objectStore(stateStore).get(stateKey);
+    transaction.oncomplete = () => resolve(request.result);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+function parseState(state) {
+  if (state?.version !== 2 || !Number.isSafeInteger(state.revision) || state.revision < 0 ||
+      !Array.isArray(state.rubrics) || !Array.isArray(state.tasks) ||
+      !['insertion', 'open-first'].includes(state.initialOrder)) {
+    throw new Error('Ongeldige opgeslagen toestand');
+  }
+  const knownRubrics = new Set();
+  const knownNames = new Set();
+  for (const rubric of state.rubrics) {
+    if (!rubric || typeof rubric.id !== 'string' || !rubric.id || knownRubrics.has(rubric.id) ||
+        typeof rubric.name !== 'string' || !rubric.name.trim() ||
+        knownNames.has(rubric.name.trim().toLowerCase()) ||
+        (rubric.id === defaultRubricId && rubric.name !== 'Niet ingedeeld') ||
+        !rubricColors.has(rubric.color) ||
+        typeof rubric.collapsed !== 'boolean') throw new Error('Ongeldige rubriek');
+    knownRubrics.add(rubric.id);
+    knownNames.add(rubric.name.trim().toLowerCase());
+  }
+  if (!knownRubrics.has(defaultRubricId)) throw new Error('Standaardrubriek ontbreekt');
+  const parsedTasks = new Map();
+  for (const task of state.tasks) {
+    if (!task || !Number.isSafeInteger(task.id) || task.id < 1 ||
+        parsedTasks.has(task.id) || typeof task.description !== 'string' ||
+        !task.description.trim() || typeof task.completed !== 'boolean' ||
+        !knownRubrics.has(task.rubricId)) throw new Error('Ongeldige taak');
+    parsedTasks.set(task.id, task);
+  }
+  return { tasks: parsedTasks, rubrics: state.rubrics };
+}
+
+function importPreviousState() {
+  const phaseOne = localStorage.getItem(phaseOneStorageKey);
+  if (phaseOne !== null) {
+    importedValues = [[phaseOneStorageKey, phaseOne]];
+    return JSON.parse(phaseOne);
+  }
+  const legacy = localStorage.getItem(legacyStorageKey);
+  const oldTasks = legacy === null ? [] : JSON.parse(legacy);
+  if (!Array.isArray(oldTasks)) throw new Error('Ongeldige oude takenlijst');
+  importedValues = [[phaseOneStorageKey, null], [legacyStorageKey, legacy]];
+  return {
+    version: 2,
+    revision: 0,
+    initialOrder: 'insertion',
+    rubrics,
+    tasks: oldTasks.map((task) => ({ ...task, rubricId: defaultRubricId })),
+  };
+}
+
+async function loadTasks() {
   try {
-    const raw = localStorage.getItem(storageKey);
-    if (raw === null) return;
-
-    const saved = JSON.parse(raw);
-    const restored = new Map();
-    if (!Array.isArray(saved)) throw new Error('Ongeldige takenlijst');
-    for (const task of saved) {
-      if (!task || !Number.isSafeInteger(task.id) || task.id < 1 ||
-          restored.has(task.id) || typeof task.description !== 'string' ||
-          !task.description.trim() || typeof task.completed !== 'boolean') {
-        throw new Error('Ongeldige taak');
-      }
-      restored.set(task.id, task);
-    }
-    tasks = restored;
+    database = await openDatabase();
+    const stored = await readState();
+    if (stored === undefined) importedState = importPreviousState();
+    const current = stored === undefined ? importedState : stored;
+    ({ tasks, rubrics } = parseState(current));
+    storedRevision = stored === undefined ? null : stored.revision;
+    initialOrder = current.initialOrder;
   } catch {
     loadFailed = true;
     description.disabled = true;
@@ -43,24 +136,87 @@ function loadTasks() {
   }
 }
 
-function saveTasks(nextTasks, failureMessage = storageError) {
-  if (loadFailed) return false;
+function writeState(change, editCheck) {
+  const expectedRevision = editCheck?.revision ?? storedRevision;
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(stateStore, 'readwrite');
+    const store = transaction.objectStore(stateStore);
+    let result;
+    transaction.oncomplete = () => resolve(result);
+    transaction.onabort = () => reject(transaction.error ?? new Error('Opslagtransactie afgebroken'));
+    const request = store.get(stateKey);
+    request.onsuccess = () => {
+      try {
+        const stored = request.result;
+        const current = stored === undefined ? importedState : stored;
+        const parsed = parseState(current);
+        if (stored === undefined && importedValues.some(([key, raw]) => localStorage.getItem(key) !== raw)) return;
+        if ((stored === undefined ? null : stored.revision) !== expectedRevision) {
+          if (editCheck && (editCheck.revision !== undefined || !sameTask(parsed.tasks.get(editCheck.task.id), editCheck.task))) {
+            result = { conflict: current };
+          }
+          return;
+        }
+
+        const changed = change(parsed);
+        const next = {
+          version: 2,
+          revision: current.revision + 1,
+          initialOrder: stored === undefined ? displayOrder : current.initialOrder,
+          rubrics: changed.rubrics,
+          tasks: [...changed.tasks.values()],
+        };
+        parseState(next);
+        store.put(next, stateKey);
+        result = { next };
+      } catch {
+        transaction.abort();
+      }
+    };
+  });
+}
+
+function sameTask(task, expected) {
+  return task?.id === expected.id && task.description === expected.description &&
+    task.completed === expected.completed && task.rubricId === expected.rubricId;
+}
+
+function adoptState(state) {
+  ({ tasks, rubrics } = parseState(state));
+  storedRevision = state.revision;
+  initialOrder = state.initialOrder;
+}
+
+async function saveState(change, failureMessage = storageError, editCheck) {
+  if (loadFailed || saving) return false;
+  saving = true;
+  list.setAttribute('aria-busy', 'true');
   try {
-    localStorage.setItem(storageKey, JSON.stringify([...nextTasks.values()]));
+    const result = await writeState(change, editCheck);
+    if (result?.next) {
+      adoptState(result.next);
+      storageError.hidden = true;
+      return true;
+    }
+    if (result?.conflict) editCheck.onConflict(result.conflict);
+    failureMessage.textContent = conflictMessage;
   } catch {
     failureMessage.textContent = storageErrorMessage;
-    failureMessage.hidden = false;
-    return false;
+  } finally {
+    saving = false;
+    list.removeAttribute('aria-busy');
   }
-  tasks = nextTasks;
-  storageError.hidden = true;
-  return true;
+  failureMessage.hidden = false;
+  return false;
 }
+
 
 function loadTaskOrder() {
   if (!loadFailed) {
     try {
-      if (localStorage.getItem(taskOrderKey) === 'open-first') displayOrder = 'open-first';
+      const saved = localStorage.getItem(taskOrderKey);
+      const order = saved ?? (storedRevision === null && importedState.revision === 0 ? localStorage.getItem(legacyOrderKey) : initialOrder);
+      if (order === 'open-first') displayOrder = 'open-first';
     } catch {
       // De taken blijven beschikbaar in invoegvolgorde.
     }
@@ -68,12 +224,12 @@ function loadTaskOrder() {
   taskOrder.value = displayOrder;
 }
 
-function tasksInDisplayOrder() {
-  if (displayOrder !== 'open-first') return tasks.values();
+function tasksInDisplayOrder(members) {
+  if (displayOrder !== 'open-first') return members;
 
   const open = [];
   const completed = [];
-  for (const task of tasks.values()) {
+  for (const task of members) {
     (task.completed ? completed : open).push(task);
   }
   return open.concat(completed);
@@ -82,7 +238,7 @@ function tasksInDisplayOrder() {
 function finishTaskEdit(taskId) {
   activeEdit = null;
   renderTasks();
-  list.querySelector(`li[data-id="${taskId}"] .task-edit`).focus();
+  (list.querySelector(`li[data-id="${taskId}"] .task-edit`) ?? list.querySelector('.task-add'))?.focus();
 }
 
 function createTaskEditor(taskId) {
@@ -90,6 +246,8 @@ function createTaskEditor(taskId) {
   const editor = document.createElement('form');
   const fieldLabel = document.createElement('label');
   const field = document.createElement('input');
+  const rubricLabel = document.createElement('label');
+  const rubricChoice = document.createElement('select');
   const feedback = document.createElement('p');
   const actions = document.createElement('div');
   const save = document.createElement('button');
@@ -100,27 +258,43 @@ function createTaskEditor(taskId) {
   fieldLabel.htmlFor = field.id;
   fieldLabel.textContent = 'Taakomschrijving bewerken';
   field.value = edit.draft;
+  rubricChoice.id = 'edit-task-rubric';
+  rubricLabel.htmlFor = rubricChoice.id;
+  rubricLabel.textContent = 'Rubriek';
+  for (const rubric of rubrics) rubricChoice.add(new Option(rubric.name, rubric.id));
+  rubricChoice.value = edit.rubricId;
   feedback.id = 'edit-task-error';
   feedback.setAttribute('role', 'alert');
   field.setAttribute('aria-describedby', feedback.id);
   feedback.hidden = !edit.feedback;
   feedback.textContent = edit.feedback ?? '';
   if (edit.invalid) field.setAttribute('aria-invalid', 'true');
-  field.addEventListener('input', () => {
+  function updateDraft() {
     edit.draft = field.value;
+    edit.rubricId = rubricChoice.value;
     edit.feedback = '';
     edit.invalid = false;
     feedback.hidden = true;
     field.removeAttribute('aria-invalid');
-    save.disabled = field.value === tasks.get(taskId).description;
-  });
+    updateSaveButton();
+  }
+  function updateSaveButton() {
+    const task = tasks.get(taskId);
+    save.disabled = Boolean(edit.conflict) || (edit.draft === task.description && edit.rubricId === task.rubricId);
+  }
+  field.addEventListener('input', updateDraft);
+  rubricChoice.addEventListener('change', updateDraft);
   actions.className = 'task-editor-actions';
   save.type = 'submit';
   save.textContent = 'Opslaan';
-  save.disabled = edit.draft === tasks.get(taskId).description;
-  editor.addEventListener('submit', (event) => {
+  updateSaveButton();
+  const own = document.createElement('button');
+  own.type = 'submit';
+  own.textContent = 'Eigen concept opslaan';
+  editor.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (save.disabled || activeEdit !== edit) return;
+    const overwrite = event.submitter === own;
+    if ((save.disabled && !overwrite) || activeEdit !== edit || saving) return;
     if (!edit.draft.trim()) {
       edit.invalid = true;
       edit.feedback = 'Vul een taakomschrijving in.';
@@ -131,98 +305,431 @@ function createTaskEditor(taskId) {
       return;
     }
 
-    const nextTasks = new Map(tasks);
-    nextTasks.set(taskId, { ...tasks.get(taskId), description: edit.draft });
-    if (!saveTasks(nextTasks, feedback)) {
+    const base = tasks.get(taskId);
+    const draft = edit.draft;
+    const rubricId = edit.rubricId;
+    let refreshedConflict = false;
+    if (!await saveState((current) => {
+      const task = current.tasks.get(taskId);
+      if (!task) throw new Error('De taak bestaat niet meer');
+      const moving = rubricId !== base.rubricId && rubricId !== task.rubricId;
+      if (moving) {
+        if (!current.rubrics.some((rubric) => rubric.id === rubricId)) throw new Error('De doelrubriek bestaat niet meer');
+        current.tasks.delete(taskId);
+        current.rubrics = current.rubrics.map((rubric) =>
+          rubric.id === rubricId ? { ...rubric, collapsed: false } : rubric);
+      }
+      current.tasks.set(taskId, {
+        ...task, description: draft === base.description ? task.description : draft,
+        rubricId: moving ? rubricId : task.rubricId,
+      });
+      return current;
+    }, feedback, {
+      task: base,
+      revision: overwrite ? edit.conflict.revision : undefined,
+      onConflict: (latest) => {
+        edit.conflict = latest;
+        refreshedConflict = true;
+      },
+    })) {
       edit.feedback = feedback.textContent;
-      field.focus();
+      if (refreshedConflict) {
+        renderTasks();
+        list.querySelector('.edit-conflict button:not(:disabled)')?.focus();
+      } else {
+        (overwrite ? own : field).focus();
+      }
       return;
     }
     finishTaskEdit(taskId);
   });
   cancel.type = 'button';
   cancel.textContent = 'Annuleren';
-  cancel.addEventListener('click', () => finishTaskEdit(taskId));
+  cancel.addEventListener('click', () => {
+    if (!saving) finishTaskEdit(taskId);
+  });
   actions.append(save, cancel);
-  editor.append(fieldLabel, field, feedback, actions);
+  editor.append(fieldLabel, field, rubricLabel, rubricChoice, feedback, actions);
+  if (edit.conflict) {
+    const panel = document.createElement('div');
+    const storedText = document.createElement('p');
+    const ownText = document.createElement('p');
+    const keep = document.createElement('button');
+    const currentTask = edit.conflict.tasks.find((task) => task.id === taskId);
+    panel.className = 'edit-conflict';
+    field.disabled = true;
+    rubricChoice.disabled = true;
+    storedText.dataset.conflict = 'stored';
+    storedText.textContent = currentTask ? `Opgeslagen tekst: ${currentTask.description}` : 'De taak is intussen verwijderd.';
+    ownText.dataset.conflict = 'draft';
+    ownText.textContent = `Eigen concept: ${edit.draft}`;
+    keep.type = 'button';
+    keep.textContent = 'Opgeslagen tekst behouden';
+    keep.addEventListener('click', () => {
+      if (saving) return;
+      adoptState(edit.conflict);
+      finishTaskEdit(taskId);
+    });
+    own.disabled = !currentTask;
+    panel.append(storedText, ownText, keep, own);
+    editor.append(panel);
+  }
   return editor;
 }
 
 function renderTasks() {
+  const unavailable = loadFailed || activeEdit !== null || activeAdd !== null || rubricEdit !== null;
+  manageRubrics.disabled = unavailable;
+  addRubric.disabled = unavailable;
+  description.disabled = loadFailed || rubricEdit !== null;
+  addButton.disabled = description.disabled;
+  if (form.parentElement !== dailyView) dailyView.append(form);
+  form.hidden = activeAdd === null;
   list.replaceChildren();
-  list.hidden = tasks.size === 0;
+  list.hidden = loadFailed;
   empty.hidden = loadFailed || tasks.size !== 0;
+  if (loadFailed) return;
 
-  for (const task of tasksInDisplayOrder()) {
-    const row = document.createElement('li');
-    const label = document.createElement('label');
-    const checkTarget = document.createElement('span');
-    const checkbox = document.createElement('input');
-    const text = document.createElement('span');
-    label.className = 'task-label';
-    checkTarget.className = 'task-check';
-    text.className = 'task-description';
-    checkbox.type = 'checkbox';
-    checkbox.checked = task.completed;
-    checkbox.addEventListener('change', () => {
-      const current = tasks.get(task.id);
-      const nextTasks = new Map(tasks);
-      nextTasks.set(task.id, { ...current, completed: checkbox.checked });
-      if (!saveTasks(nextTasks)) {
-        checkbox.checked = current.completed;
-        return;
-      }
-      if (displayOrder === 'open-first') {
-        const hadFocus = document.activeElement === checkbox;
-        renderTasks();
-        if (hadFocus) list.querySelector(`li[data-id="${task.id}"] .task-check input`).focus();
-      }
-    });
-    text.textContent = task.description;
-    checkTarget.append(checkbox);
-    label.append(checkTarget, text);
-    const edit = document.createElement('button');
-    const pencil = document.createElement('span');
-    edit.type = 'button';
-    edit.className = 'task-edit';
-    edit.setAttribute('aria-label', 'Taak bewerken');
-    edit.disabled = activeEdit !== null;
-    pencil.className = 'pencil-icon';
-    pencil.setAttribute('aria-hidden', 'true');
-    edit.append(pencil);
-    edit.addEventListener('click', () => {
-      if (activeEdit) return;
-      activeEdit = { taskId: task.id, draft: task.description };
+  const grouped = new Map(rubrics.map((rubric) => [rubric.id, []]));
+  for (const task of tasks.values()) grouped.get(task.rubricId).push(task);
+  for (const rubric of rubrics) {
+    const members = grouped.get(rubric.id);
+    const section = document.createElement('section');
+    const header = document.createElement('div');
+    const heading = document.createElement('h2');
+    const toggle = document.createElement('button');
+    const plus = document.createElement('button');
+    const name = document.createElement('span');
+    const counts = document.createElement('span');
+    const open = document.createElement('span');
+    const completed = document.createElement('span');
+    const rows = document.createElement('ul');
+    const completedCount = members.filter((task) => task.completed).length;
+    const openCount = members.length - completedCount;
+
+    section.className = 'rubric';
+    section.dataset.rubricId = rubric.id;
+    header.className = 'rubric-header';
+    heading.className = 'rubric-heading';
+    heading.dataset.color = rubric.color;
+    toggle.type = 'button';
+    toggle.className = 'rubric-toggle';
+    const adding = activeAdd?.rubricId === rubric.id;
+    const editing = activeEdit && tasks.get(activeEdit.taskId)?.rubricId === rubric.id;
+    const collapsed = rubric.collapsed && !adding;
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.disabled = adding || Boolean(editing);
+    rows.id = `rubric-tasks-${rubric.id}`;
+    rows.className = 'rubric-tasks';
+    rows.setAttribute('aria-label', rubric.name);
+    rows.hidden = collapsed;
+    toggle.setAttribute('aria-controls', rows.id);
+    name.className = 'rubric-name';
+    name.textContent = rubric.name;
+    counts.className = 'rubric-counts';
+    open.className = 'rubric-open';
+    open.textContent = `○ ${openCount}`;
+    open.setAttribute('aria-label', `${openCount} openstaande taken`);
+    completed.className = 'rubric-completed';
+    completed.textContent = `✓ ${completedCount}`;
+    completed.setAttribute('aria-label', `${completedCount} voltooide taken`);
+    toggle.setAttribute('aria-label', `${rubric.name}, ${openCount} openstaande taken, ${completedCount} voltooide taken`);
+    toggle.addEventListener('click', async () => {
+      if (saving || adding || editing) return;
+      if (!await saveState((current) => ({
+        ...current,
+        rubrics: current.rubrics.map((item) =>
+          item.id === rubric.id ? { ...item, collapsed: !item.collapsed } : item),
+      }))) return;
       renderTasks();
-      document.querySelector('#edit-task-description').focus();
+      list.querySelector(`[data-rubric-id="${CSS.escape(rubric.id)}"] .rubric-toggle`).focus();
     });
-    const remove = document.createElement('button');
-    const icon = document.createElement('span');
-    remove.type = 'button';
-    remove.className = 'task-remove';
-    remove.setAttribute('aria-label', 'Taak verwijderen');
-    icon.className = 'trash-icon';
-    icon.setAttribute('aria-hidden', 'true');
-    remove.append(icon);
-    remove.addEventListener('click', () => {
-      const nextRow = row.nextElementSibling ?? row.previousElementSibling;
-      const nextTasks = new Map(tasks);
-      nextTasks.delete(task.id);
-      if (!saveTasks(nextTasks)) return;
-      if (activeEdit?.taskId === task.id) activeEdit = null;
+    counts.append(open, completed);
+    toggle.append(name, counts);
+    heading.append(toggle);
+    plus.type = 'button';
+    plus.className = 'task-add';
+    plus.textContent = '+';
+    plus.setAttribute('aria-label', `Taak toevoegen aan ${rubric.name}`);
+    plus.disabled = unavailable;
+    plus.addEventListener('click', () => {
+      if (saving || activeAdd || activeEdit || rubricEdit) return;
+      activeAdd = { rubricId: rubric.id };
+      description.value = '';
+      clearInputError();
+      storageError.hidden = true;
       renderTasks();
-      if (nextRow) {
-        list.querySelector(`li[data-id="${nextRow.dataset.id}"] .task-remove`).focus();
-      } else {
-        addButton.focus();
-      }
+      description.focus();
     });
-    row.dataset.id = task.id;
-    row.append(label, edit, remove);
-    if (activeEdit?.taskId === task.id) row.append(createTaskEditor(task.id));
-    list.append(row);
+    header.append(heading, plus);
+    for (const task of tasksInDisplayOrder(members)) rows.append(createTaskRow(task));
+    section.append(header);
+    if (adding) section.append(form);
+    section.append(rows);
+    list.append(section);
   }
 }
+
+function createTaskRow(task) {
+  const row = document.createElement('li');
+  const label = document.createElement('label');
+  const checkTarget = document.createElement('span');
+  const checkbox = document.createElement('input');
+  const text = document.createElement('span');
+  label.className = 'task-label';
+  checkTarget.className = 'task-check';
+  text.className = 'task-description';
+  checkbox.type = 'checkbox';
+  checkbox.checked = task.completed;
+  checkbox.addEventListener('change', async () => {
+    const current = tasks.get(task.id);
+    const completed = checkbox.checked;
+    if (!await saveState((state) => {
+      state.tasks.set(task.id, { ...state.tasks.get(task.id), completed });
+      return state;
+    })) {
+      checkbox.checked = current.completed;
+      return;
+    }
+    const hadFocus = document.activeElement === checkbox;
+    renderTasks();
+    if (hadFocus) list.querySelector(`li[data-id="${task.id}"] .task-check input`).focus();
+  });
+  text.textContent = task.description;
+  checkTarget.append(checkbox);
+  label.append(checkTarget, text);
+  const edit = document.createElement('button');
+  const pencil = document.createElement('span');
+  edit.type = 'button';
+  edit.className = 'task-edit';
+  edit.setAttribute('aria-label', 'Taak bewerken');
+  edit.disabled = activeEdit !== null || activeAdd !== null || rubricEdit !== null;
+  pencil.className = 'pencil-icon';
+  pencil.setAttribute('aria-hidden', 'true');
+  edit.append(pencil);
+  edit.addEventListener('click', () => {
+    if (activeEdit || activeAdd || rubricEdit || saving) return;
+    activeEdit = { taskId: task.id, draft: task.description, rubricId: task.rubricId };
+    renderTasks();
+    document.querySelector('#edit-task-description').focus();
+  });
+  const remove = document.createElement('button');
+  const icon = document.createElement('span');
+  remove.type = 'button';
+  remove.className = 'task-remove';
+  remove.setAttribute('aria-label', 'Taak verwijderen');
+  icon.className = 'trash-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  remove.append(icon);
+  remove.addEventListener('click', async () => {
+    const nextRow = row.nextElementSibling ?? row.previousElementSibling;
+    if (!await saveState((current) => {
+      current.tasks.delete(task.id);
+      return current;
+    })) return;
+    if (activeEdit?.taskId === task.id) activeEdit = null;
+    renderTasks();
+    if (nextRow) {
+      list.querySelector(`li[data-id="${nextRow.dataset.id}"] .task-remove`).focus();
+    } else {
+      list.querySelector(`[data-rubric-id="${CSS.escape(task.rubricId)}"] .task-add:not(:disabled)`)?.focus();
+    }
+  });
+  row.dataset.id = task.id;
+  row.append(label, edit, remove);
+  if (activeEdit?.taskId === task.id) row.append(createTaskEditor(task.id));
+  return row;
+}
+
+function managementButton(label, rubric, action, handleClick, disabled = false) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  button.dataset.action = action;
+  button.setAttribute('aria-label', `${label}: ${rubric.name}`);
+  button.disabled = disabled || rubricEdit !== null;
+  button.addEventListener('click', handleClick);
+  return button;
+}
+
+function focusManagementControl(rubricId, action) {
+  const row = managedRubrics.querySelector(`[data-rubric-id="${CSS.escape(rubricId)}"]`);
+  const control = row?.querySelector(`[data-action="${action}"]:not(:disabled)`) ??
+    row?.querySelector('select');
+  (control ?? addRubric).focus();
+}
+
+async function moveRubric(rubricId, targetIndex, focusAction) {
+  if (rubricEdit || saving) return;
+  const from = rubrics.findIndex((rubric) => rubric.id === rubricId);
+  if (from < 0 || targetIndex < 0 || targetIndex >= rubrics.length || from === targetIndex) return;
+  if (!await saveState((current) => {
+    const reordered = [...current.rubrics];
+    const [rubric] = reordered.splice(from, 1);
+    reordered.splice(targetIndex, 0, rubric);
+    return { ...current, rubrics: reordered };
+  })) return;
+  renderTasks();
+  renderManagement();
+  rubricPosition.textContent = `${rubrics[targetIndex].name}, positie ${targetIndex + 1} van ${rubrics.length}.`;
+  focusManagementControl(rubricId, focusAction);
+}
+
+function renderManagement() {
+  managedRubrics.replaceChildren();
+  if (management.hidden) return;
+  for (const [index, rubric] of rubrics.entries()) {
+    const row = document.createElement('li');
+    row.dataset.rubricId = rubric.id;
+    const name = document.createElement('strong');
+    name.className = 'managed-rubric-name';
+    name.textContent = rubric.name;
+    const drag = document.createElement('span');
+    drag.className = 'rubric-drag';
+    drag.textContent = '↕ Verslepen';
+    drag.draggable = rubricEdit === null;
+    drag.setAttribute('aria-hidden', 'true');
+    drag.addEventListener('dragstart', (event) => {
+      if (rubricEdit || saving) {
+        event.preventDefault();
+        return;
+      }
+      draggedRubricId = rubric.id;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', rubric.id);
+    });
+    drag.addEventListener('dragend', () => { draggedRubricId = null; });
+    row.addEventListener('dragover', (event) => {
+      if (draggedRubricId === null) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+    });
+    row.addEventListener('drop', (event) => {
+      if (draggedRubricId === null) return;
+      event.preventDefault();
+      const source = draggedRubricId;
+      draggedRubricId = null;
+      void moveRubric(source, index, 'color');
+    });
+    const controls = document.createElement('div');
+    controls.className = 'rubric-actions';
+    const label = document.createElement('label');
+    label.className = 'rubric-color-control';
+    label.textContent = 'Kleur';
+    const color = document.createElement('select');
+    color.dataset.action = 'color';
+    color.setAttribute('aria-label', `Kleur: ${rubric.name}`);
+    color.disabled = rubricEdit !== null;
+    for (const [value, text] of rubricColors) color.add(new Option(text, value));
+    color.value = rubric.color;
+    color.addEventListener('change', async () => {
+      const selected = color.value;
+      if (!await saveState((current) => ({
+        ...current,
+        rubrics: current.rubrics.map((item) => item.id === rubric.id ? { ...item, color: selected } : item),
+      }))) {
+        color.value = rubrics.find(item => item.id === rubric.id).color;
+        return;
+      }
+      color.value = selected;
+      renderTasks();
+    });
+    label.append(color);
+    controls.append(label,
+      managementButton('Omhoog', rubric, 'up', () => moveRubric(rubric.id, index - 1, 'up'), index === 0),
+      managementButton('Omlaag', rubric, 'down', () => moveRubric(rubric.id, index + 1, 'down'), index === rubrics.length - 1));
+    if (rubric.id !== defaultRubricId) {
+      controls.append(
+        managementButton('Hernoemen', rubric, 'rename', () => openRubricForm('rename', rubric)),
+        managementButton('Verwijderen', rubric, 'delete', () => openRubricForm('delete', rubric)),
+      );
+    }
+    row.append(name, drag, controls);
+    managedRubrics.append(row);
+  }
+}
+
+function openRubricForm(action, rubric) {
+  if (loadFailed || saving || activeEdit || activeAdd || rubricEdit) return;
+  rubricEdit = { action, rubricId: rubric?.id };
+  const removing = action === 'delete';
+  rubricNameField.hidden = removing;
+  rubricConfirmation.hidden = !removing;
+  if (removing) {
+    rubricConfirmation.textContent = `Rubriek ‘${rubric.name}’ verwijderen? De taken gaan naar Niet ingedeeld.`;
+    saveRubric.setAttribute('aria-describedby', rubricConfirmation.id);
+  } else {
+    saveRubric.removeAttribute('aria-describedby');
+  }
+  rubricName.value = action === 'rename' ? rubric.name : '';
+  rubricFormError.hidden = true;
+  rubricName.removeAttribute('aria-invalid');
+  saveRubric.textContent = removing ? 'Rubriek verwijderen' : action === 'rename' ? 'Naam opslaan' : 'Rubriek aanmaken';
+  rubricForm.setAttribute('aria-label', saveRubric.textContent);
+  rubricForm.hidden = false;
+  renderTasks();
+  renderManagement();
+  (removing ? cancelRubric : rubricName).focus();
+}
+
+function closeRubricForm() {
+  const { action, rubricId } = rubricEdit;
+  rubricEdit = null;
+  rubricForm.hidden = true;
+  renderTasks();
+  renderManagement();
+  if (rubricId) focusManagementControl(rubricId, action);
+  else addRubric.focus();
+}
+
+function showRubricNameError(message) {
+  rubricFormError.textContent = message;
+  rubricFormError.hidden = false;
+  rubricName.setAttribute('aria-invalid', 'true');
+  rubricName.focus();
+}
+
+manageRubrics.addEventListener('click', () => {
+  if (loadFailed || activeEdit || activeAdd || rubricEdit || saving) return;
+  const opening = management.hidden;
+  management.hidden = !opening;
+  dailyView.hidden = opening;
+  manageRubrics.textContent = opening ? 'Terug naar taken' : 'Rubrieken beheren';
+  renderManagement();
+});
+addRubric.addEventListener('click', () => openRubricForm('add'));
+cancelRubric.addEventListener('click', () => { if (!saving) closeRubricForm(); });
+rubricName.addEventListener('input', () => {
+  rubricFormError.hidden = true;
+  rubricName.removeAttribute('aria-invalid');
+});
+rubricForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!rubricEdit || saving) return;
+  const { action, rubricId } = rubricEdit;
+  const name = rubricName.value.trim();
+  if (action !== 'delete') {
+    if (!name) return showRubricNameError('Vul een rubrieknaam in.');
+    if (rubrics.some((rubric) => rubric.id !== rubricId && rubric.name.trim().toLowerCase() === name.toLowerCase())) {
+      return showRubricNameError('Deze rubrieknaam bestaat al.');
+    }
+  }
+  if (!await saveState((current) => {
+    if (action === 'add') {
+      const id = `rubriek-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`;
+      current.rubrics.push({ id, name, color: 'gray', collapsed: false });
+    } else if (action === 'rename') {
+      current.rubrics = current.rubrics.map((rubric) => rubric.id === rubricId ? { ...rubric, name } : rubric);
+    } else {
+      const moved = [...current.tasks.values()].filter((task) => task.rubricId === rubricId);
+      for (const task of moved) current.tasks.delete(task.id);
+      for (const task of moved) current.tasks.set(task.id, { ...task, rubricId: defaultRubricId });
+      current.rubrics = current.rubrics.filter((rubric) => rubric.id !== rubricId);
+    }
+    return current;
+  }, rubricFormError)) return;
+  closeRubricForm();
+});
 
 function clearInputError() {
   error.hidden = true;
@@ -231,8 +738,20 @@ function clearInputError() {
 }
 
 description.addEventListener('input', clearInputError);
+function finishTaskAdd() {
+  const { rubricId } = activeAdd;
+  activeAdd = null;
+  clearInputError();
+  storageError.hidden = true;
+  renderTasks();
+  list.querySelector(`[data-rubric-id="${CSS.escape(rubricId)}"] .task-add`)?.focus();
+}
+
+document.querySelector('#cancel-add-task').addEventListener('click', () => {
+  if (activeAdd && !saving) finishTaskAdd();
+});
 taskOrder.addEventListener('change', () => {
-  if (loadFailed) {
+  if (loadFailed || saving) {
     taskOrder.value = displayOrder;
     return;
   }
@@ -250,9 +769,9 @@ taskOrder.addEventListener('change', () => {
   renderTasks();
 });
 
-form.addEventListener('submit', (event) => {
+form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (loadFailed) return;
+  if (loadFailed || saving || !activeAdd) return;
   const value = description.value;
   if (!value.trim()) {
     error.textContent = 'Vul een taakomschrijving in.';
@@ -264,17 +783,25 @@ form.addEventListener('submit', (event) => {
   }
 
   clearInputError();
-  while (tasks.has(nextTaskId)) nextTaskId++;
-  const id = nextTaskId;
-  const nextTasks = new Map(tasks);
-  nextTasks.set(id, { id, description: value, completed: false });
-  if (!saveTasks(nextTasks)) return;
-  nextTaskId++;
-  renderTasks();
+  const { rubricId } = activeAdd;
+  let id = nextTaskId;
+  if (!await saveState((current) => {
+    while (current.tasks.has(id)) id++;
+    current.tasks.set(id, { id, description: value, completed: false, rubricId });
+    current.rubrics = current.rubrics.map((rubric) =>
+      rubric.id === rubricId ? { ...rubric, collapsed: false } : rubric);
+    return current;
+  })) return;
+  nextTaskId = id + 1;
   description.value = '';
-  description.focus();
+  finishTaskAdd();
 });
 
-loadTasks();
-loadTaskOrder();
-renderTasks();
+saving = true;
+list.setAttribute('aria-busy', 'true');
+loadTasks().then(() => {
+  loadTaskOrder();
+  renderTasks();
+  saving = false;
+  list.removeAttribute('aria-busy');
+});
