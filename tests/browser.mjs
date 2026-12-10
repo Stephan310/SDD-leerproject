@@ -595,6 +595,8 @@ async function checkInterface(width, touch) {
   if (!touch) {
     await inFrame(doc => { doc.body.tabIndex = -1; doc.body.focus(); });
     await key('Tab', 'Tab', 9);
+    assert.equal(await inFrame(doc => doc.activeElement.id), 'toggle-task-ordering');
+    await key('Tab', 'Tab', 9);
     assert.equal(await inFrame(doc => doc.activeElement.id), 'task-order');
   }
   assert.deepEqual(await inFrame((doc) => {
@@ -607,8 +609,8 @@ async function checkInterface(width, touch) {
     };
   }), {
     label: 'Taakvolgorde',
-    selected: 'Invoegvolgorde',
-    options: ['Invoegvolgorde', 'Open taken eerst'],
+    selected: 'Eigen volgorde',
+    options: ['Eigen volgorde', 'Open taken eerst'],
     reachable: true,
   });
   if (touch) {
@@ -655,7 +657,7 @@ async function checkInterface(width, touch) {
     await key('ArrowDown', 'ArrowDown', 40);
     assert.equal(await inFrame((doc) => doc.activeElement.selectedOptions[0].textContent), 'Open taken eerst');
     await key('ArrowUp', 'ArrowUp', 38);
-    assert.equal(await inFrame((doc) => doc.activeElement.selectedOptions[0].textContent), 'Invoegvolgorde');
+    assert.equal(await inFrame((doc) => doc.activeElement.selectedOptions[0].textContent), 'Eigen volgorde');
     await key('Tab', 'Tab', 9);
     await key('Tab', 'Tab', 9);
     await key('Tab', 'Tab', 9);
@@ -810,6 +812,8 @@ async function runBrowserSuite() {
   const response = await fetch(url);
   assert.equal(response.status, 200);
   await openBrowser();
+  await checkTaskOrderingInterface();
+  await checkTaskOrdering();
 
   await check('Lege lijst en bereikbaar formulier via HTTP', async ({ doc }) => {
     const plus = doc.querySelector('.task-add');
@@ -990,7 +994,7 @@ async function runBrowserSuite() {
       await add('D');
       await remove(0);
       return [initial, afterToggle, tasks()];
-    }, [['Invoegvolgorde', insertion, true], [['A', false], ['B', false], ['C', false]],
+    }, [['Eigen volgorde', insertion, true], [['A', false], ['B', false], ['C', false]],
       [['B', false], ['C', false], ['D', false]]], [fault, savedTasks]);
   }
 
@@ -1794,6 +1798,483 @@ async function runBrowserSuite() {
   await checkInterface(320, true);
   await checkMobileMigration();
   await checkVersionRollback();
+}
+
+async function checkTaskOrdering() {
+  const rubrics = [
+    { id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false },
+    { id: 'werk', name: 'Werk', color: 'green', collapsed: false },
+    { id: 'thuis', name: 'Thuis', color: 'blue', collapsed: false },
+  ];
+  const makeState = (rows) => ({
+    version: 2, revision: 1, initialOrder: 'insertion', rubrics,
+    tasks: rows.map(([id, description, completed, rubricId]) => ({ id, description, completed, rubricId })),
+  });
+  const base = makeState([
+    [1, 'A', false, 'werk'], [4, 'D', true, 'thuis'], [2, 'B', true, 'werk'],
+    [5, 'E', false, 'thuis'], [3, 'C', false, 'werk'],
+  ]);
+  for (const [preference, fault, expected] of [
+    ['insertion', null, 'insertion'], ['open-first', null, 'open-first'], [null, null, 'insertion'],
+    ['invalid', null, 'insertion'], ['open-first', 'order-read-denied', 'insertion'],
+  ]) {
+    const orders = expected === 'open-first' ? [[1, 3, 2], [5, 4]] : [[1, 2, 3], [4, 5]];
+    const visible = orders.map(ids => ids.map(id => {
+      const { description, completed } = base.tasks.find(task => task.id === id);
+      return [id, description, completed];
+    }));
+    await check(`Bestaande rubrieken en voorkeur: ${fault ?? preference ?? 'geen voorkeur'}`, async ({
+      open, fixture, inputValue, orderKey,
+    }) => {
+      const { base, preference, fault } = inputValue;
+      await fixture('write', base);
+      if (preference !== null) localStorage.setItem(orderKey, preference);
+      const { doc, order } = await open(fault);
+      const rows = ['werk', 'thuis'].map(id => [...doc.querySelectorAll(`[data-rubric-id="${id}"] li`)]
+        .map(row => [Number(row.dataset.id), row.querySelector('.task-description').textContent, row.querySelector('input').checked]));
+      return [order.value, order.selectedOptions[0].textContent, rows, await fixture(), localStorage.getItem(orderKey),
+        doc.querySelector('#task-order-error').hidden];
+    }, [expected, expected === 'open-first' ? 'Open taken eerst' : 'Eigen volgorde', visible, base, preference, true],
+    { base, preference, fault });
+  }
+
+  const grouped = makeState([
+    [1, 'Melk', false, 'werk'], [4, 'Thee', true, 'thuis'], [2, 'Brood', true, 'werk'],
+    [5, 'Melk', false, 'thuis'], [3, 'Appels', false, 'werk'], [6, 'Koffie', true, 'thuis'],
+    [7, 'Fruit', false, 'thuis'], [8, 'Brood', true, 'thuis'],
+  ]);
+  await check('Eigen plaatsen bij ordenen van open en voltooide taken', async ({ fixture, inputValue, open }) => {
+    await fixture('write', inputValue);
+    const { doc, chooseOrder, settled } = await open();
+    const move = doc.defaultView.moveTaskWithinRubric;
+    const order = (id) => [...doc.querySelectorAll(`[data-rubric-id="${id}"] li`)].map(row => Number(row.dataset.id));
+    await chooseOrder('open-first');
+    const rejected = [
+      await move(3, 5, 'before'), await move(2, 1, 'before'),
+      await move(3, 1, 'after'), await move(3, 3, 'before'), await move(3, 99, 'before'),
+    ];
+    const revision = (await fixture()).revision;
+    await move(3, 1, 'before');
+    await move(8, 4, 'before');
+    const grouped = [order('werk'), order('thuis')];
+    doc.querySelector('[data-id="3"] input[type=checkbox]').click();
+    await settled();
+    const checked = order('werk');
+    doc.querySelector('[data-id="3"] input[type=checkbox]').click();
+    await settled();
+    const reopened = order('werk');
+    await chooseOrder('insertion');
+    const ungrouped = [order('werk'), order('thuis')];
+    return [rejected, revision, grouped, checked, reopened, ungrouped, (await fixture()).tasks.map(task => task.id)];
+  }, [[false, false, false, false, false], 1, [[3, 1, 2], [5, 7, 8, 4, 6]], [1, 3, 2], [3, 1, 2],
+    [[3, 2, 1], [8, 5, 4, 7, 6]], [3, 8, 2, 5, 1, 4, 7, 6]], grouped);
+  await restartBrowser();
+  const inspect = (rubricId) => evaluate(`[...document.querySelectorAll('[data-rubric-id="${rubricId}"] li')].map(row => [
+    Number(row.dataset.id), row.querySelector('.task-description').textContent, row.querySelector('input').checked
+  ])`);
+  assert.deepEqual(await inspect('werk'), [[3, 'Appels', false], [2, 'Brood', true], [1, 'Melk', false]]);
+  assert.deepEqual(await inspect('thuis'), [[8, 'Brood', true], [5, 'Melk', false], [4, 'Thee', true], [7, 'Fruit', false], [6, 'Koffie', true]]);
+  await evaluate(`(${browserActions})(document, ${waitForStorage}).chooseOrder('open-first')`);
+  assert.deepEqual((await inspect('werk')).map(([id]) => id), [3, 1, 2]);
+  assert.deepEqual((await inspect('thuis')).map(([id]) => id), [5, 7, 8, 4, 6]);
+  console.log('OK Eigen volgorde en beide statusgroepen na volledig heropenen');
+
+  const equalNames = makeState([[11, 'Lezen', false, 'werk'], [12, 'Wandelen', false, 'werk'], [13, 'Lezen', false, 'werk']]);
+  await check('Gelijknamige taken en invoegen na een taak', async ({ fixture, inputValue, open, reload }) => {
+    await fixture('write', inputValue);
+    const { doc, settled } = await open();
+    const move = doc.defaultView.moveTaskWithinRubric;
+    await move(11, 12, 'after');
+    const after = (await fixture()).tasks.map(task => task.id);
+    await move(11, 12, 'before');
+    await move(13, 11, 'before');
+    doc.querySelector('[data-id="13"] input[type=checkbox]').click();
+    await settled();
+    const reopened = await reload();
+    return [after, [...reopened.doc.querySelectorAll('[data-rubric-id="werk"] li')]
+      .map(row => [Number(row.dataset.id), row.querySelector('input').checked])];
+  }, [[12, 11, 13], [[13, true], [11, false], [12, false]]], equalNames);
+
+  const rename = makeState([[1, 'A', false, 'werk'], [2, 'B', false, 'werk'], [3, 'C', true, 'werk']]);
+  await check('Alleen de omschrijving wijzigen na het ordenen', async ({ fixture, inputValue, open }) => {
+    await fixture('write', inputValue);
+    const { doc, settled } = await open();
+    await doc.defaultView.moveTaskWithinRubric(3, 1, 'before');
+    doc.querySelector('[data-id="3"] .task-edit').click();
+    const field = doc.querySelector('#edit-task-description');
+    field.value = 'C bijgewerkt';
+    field.dispatchEvent(new doc.defaultView.Event('input'));
+    doc.querySelector('.task-editor button[type=submit]').click();
+    await settled();
+    return (await fixture()).tasks.map(({ id, description, completed }) => [id, description, completed]);
+  }, [[3, 'C bijgewerkt', true], [1, 'A', false], [2, 'B', false]], rename);
+  await restartBrowser();
+  assert.deepEqual(await inspect('werk'), [[3, 'C bijgewerkt', true], [1, 'A', false], [2, 'B', false]]);
+  console.log('OK Hernoemde taak blijft na volledige Edge-herstart bovenaan en voltooid');
+
+  for (const fault of ['write-denied', 'quota', 'abort-after-put']) {
+    await check(`Volgorde blijft behouden bij opslagfout: ${fault}`, async ({ fixture, inputValue, open }) => {
+      await fixture('write', inputValue.base);
+      const page = await open(inputValue.fault);
+      const moved = await page.doc.defaultView.moveTaskWithinRubric(3, 1, 'before');
+      const alert = page.doc.querySelector('#storage-error');
+      const failed = [moved, alert.hidden, alert.textContent, page.tasks()];
+      return [failed, (await open()).tasks(), await fixture()];
+    }, [[false, false, 'Lokaal bewaren is mislukt. De takenlijst is ongewijzigd.',
+      [['A', false], ['B', true], ['C', false], ['D', true], ['E', false]]],
+    [['A', false], ['B', true], ['C', false], ['D', true], ['E', false]], base], { base, fault });
+  }
+  await checkTaskOrderingConflicts(base);
+}
+
+async function checkTaskOrderingConflicts(seed) {
+  for (const change of ['volgorde', 'status', 'rubriek']) {
+    await withSecondTab(async ([tabA, tabB]) => {
+      const tabs = [tabA, tabB];
+      const view = (tab) => evaluate(`[...document.querySelectorAll('[data-rubric-id="werk"] li')].map(row =>
+        row.querySelector('.task-description').textContent)`, tab);
+      const message = (tab) => evaluate(`document.querySelector('#storage-error').hidden ? '' :
+        document.querySelector('#storage-error').textContent`, tab);
+      await evaluate(`(${fixtureState})('write', ${JSON.stringify(seed)})`);
+      for (const tab of tabs) await reloadTab(tab);
+      assert.deepEqual(await Promise.all(tabs.map(tab => evaluate('storedRevision', tab))), [1, 1]);
+      if (change === 'volgorde') {
+        assert.equal(await evaluate("moveTaskWithinRubric(3, 1, 'before')", tabA), true);
+      } else {
+        await evaluate(`(async () => {
+          if (${JSON.stringify(change)} === 'status') {
+            document.querySelector('[data-id="3"] input').click();
+          } else {
+            document.querySelector('[data-id="3"] .task-edit').click();
+            const choice = document.querySelector('#edit-task-rubric');
+            choice.value = 'thuis';
+            choice.dispatchEvent(new Event('change'));
+            document.querySelector('.task-editor button[type=submit]').click();
+          }
+          await (${waitForStorage})();
+        })()`, tabA);
+      }
+      const committed = await evaluate(`(${fixtureState})()`);
+      assert.equal(committed.revision, 2);
+      assert.equal(await message(tabA), '');
+      const staleMove = change === 'volgorde' ? "moveTaskWithinRubric(2, 1, 'before')" : "moveTaskWithinRubric(3, 1, 'before')";
+      assert.equal(await evaluate(staleMove, tabB), false);
+      assert.match(await message(tabB), /ander tabblad.*niet opgeslagen.*Herlaad/);
+      assert.deepEqual(await view(tabB), ['A', 'B', 'C']);
+      assert.deepEqual(await evaluate(`(${fixtureState})()`), committed);
+      const rejected = await message(tabB);
+      for (const tab of tabs) await reloadTab(tab);
+      const expected = change === 'volgorde' ? ['C', 'A', 'B'] : change === 'status' ? ['A', 'B', 'C'] : ['A', 'B'];
+      assert.deepEqual(await Promise.all(tabs.map(view)), [expected, expected]);
+      const task = committed.tasks.find(task => task.id === 3);
+      assert.equal(task.completed, change === 'status');
+      assert.equal(task.rubricId, change === 'rubriek' ? 'thuis' : 'werk');
+      console.log(`OK Tabbladen bij ${change}: A opgeslagen zonder foutmelding; B: ${rejected} Werk na herladen in beide: ${expected.join(', ')}.`);
+      if (change === 'volgorde') {
+        assert.equal(await evaluate("moveTaskWithinRubric(2, 3, 'before')", tabB), true);
+        assert.equal(await message(tabB), '');
+        for (const tab of tabs) await reloadTab(tab);
+        assert.deepEqual(await Promise.all(tabs.map(view)), [['B', 'C', 'A'], ['B', 'C', 'A']]);
+        console.log('OK Na herladen slaat B zonder foutmelding B, C, A op; beide tabbladen tonen die volgorde.');
+      }
+    });
+  }
+}
+
+async function checkTaskOrderingInterface() {
+  const rubrics = [
+    { id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false },
+    { id: 'werk', name: 'Werk', color: 'green', collapsed: false },
+    { id: 'thuis', name: 'Thuis', color: 'blue', collapsed: false },
+  ];
+  const task = (id, description, completed = false, rubricId = 'werk') => ({ id, description, completed, rubricId });
+  const seed = async (tasks, order = 'insertion') => {
+    const state = { version: 2, revision: 1, initialOrder: order, rubrics, tasks };
+    await evaluate(`(async () => {
+      localStorage.setItem(${JSON.stringify(taskOrderKey)}, ${JSON.stringify(order)});
+      await (${fixtureState})('write', ${JSON.stringify(state)});
+    })()`);
+    await reloadTab(socket);
+  };
+  const settle = () => evaluate(`(${waitForStorage})()`);
+  const rows = (rubricId = 'werk') => evaluate(`[...document.querySelectorAll('[data-rubric-id="${rubricId}"] li')].map(row => ({
+    id: Number(row.dataset.id), description: row.querySelector('.task-description').textContent,
+    completed: row.querySelector('.task-check input').checked, rubricId: row.closest('.rubric').dataset.rubricId
+  }))`);
+  const checkRows = async (expected, rubricId, description) => {
+    const seen = await rows(rubricId);
+    assert.deepEqual(seen, expected, description);
+    console.log(`OK ${description}: ${seen.map(row => `${row.description} (${row.id}${row.completed ? ', voltooid' : ''})`).join(', ')}`);
+  };
+  const checkSaved = async (expected, description) => {
+    await checkRows(expected, 'werk', `${description}, direct`);
+    await reloadTab(socket);
+    await checkRows(expected, 'werk', `${description}, na herladen`);
+    await quiet();
+    await click('#toggle-task-ordering');
+  };
+  const selector = (id, control) => `[data-id="${id}"] ${control}`;
+  const step = (id, direction) => selector(id, `.task-step[data-direction="${direction}"]`);
+  const point = (query, fraction = .5, scroll = true) => evaluate(`(() => {
+    const element = document.querySelector(${JSON.stringify(query)});
+    if (${scroll}) element.scrollIntoView({ block: 'nearest' });
+    const rect = element.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height * ${fraction} };
+  })()`);
+  async function mouse(type, { x, y }, pressed = false) {
+    await browserCommand('Input.dispatchMouseEvent', {
+      type, x, y, button: type === 'mouseMoved' ? 'none' : 'left',
+      buttons: pressed ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1,
+    });
+  }
+  const click = async (query) => {
+    const position = await point(query);
+    await mouse('mousePressed', position, true);
+    await mouse('mouseReleased', position);
+    await settle();
+  };
+  const key = async (key, code, windowsVirtualKeyCode) => {
+    const input = { key, code, windowsVirtualKeyCode };
+    const text = code === 'Enter' ? '\r' : undefined;
+    await browserCommand('Input.dispatchKeyEvent', { ...input, type: text ? 'keyDown' : 'rawKeyDown', text });
+    await browserCommand('Input.dispatchKeyEvent', { ...input, type: 'keyUp' });
+    await settle();
+  };
+  const quiet = async () => {
+    assert.deepEqual(await evaluate(`[
+      document.querySelector('#toggle-task-ordering').textContent,
+      document.querySelectorAll('.task-step, .task-grip').length
+    ]`), ['Volgorde wijzigen', 0]);
+  };
+  const chooseOrder = (order) => evaluate(`(${browserActions})(document, ${waitForStorage}).chooseOrder(${JSON.stringify(order)})`);
+  async function drag(from, to, placement, escape = false) {
+    const start = await point(selector(from, '.task-grip'));
+    const end = await point(`li[data-id="${to}"]`, placement === 'before' ? .15 : .85, false);
+    await mouse('mousePressed', start, true);
+    for (const fraction of [.25, .6, 1]) {
+      await mouse('mouseMoved', { x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction }, true);
+    }
+    if (escape) await key('Escape', 'Escape', 27);
+    const indicated = await evaluate(`Boolean(document.querySelector('li[data-id="${to}"].task-drop-${placement}'))`);
+    await mouse('mouseReleased', end);
+    await settle();
+    return indicated;
+  }
+
+  await browserCommand('Emulation.setDeviceMetricsOverride', { width: 1000, height: 900, deviceScaleFactor: 1, mobile: false });
+  const [a, b, c, other] = [task(11, 'Lezen'), task(12, 'Wandelen'), task(13, 'Lezen', true), task(14, 'Reizen', false, 'thuis')];
+  const controls = () => evaluate(`[...document.querySelectorAll('[data-rubric-id="werk"] .task-step')].map(button => button.disabled)`);
+  for (const mechanism of ['stapknoppen', 'slepen met muis']) {
+    await seed([a, b, c, other]);
+    await quiet();
+    await click('#toggle-task-ordering');
+    assert.deepEqual(await controls(), [true, false, false, false, false, true]);
+    if (mechanism === 'stapknoppen') {
+      await click(step(13, 'up'));
+      assert.equal(await evaluate("document.activeElement.dataset.direction"), 'up');
+      await key('Enter', 'Enter', 13);
+      assert.equal(await evaluate("document.activeElement.closest('li').dataset.id"), '13');
+      assert.equal(await evaluate("document.activeElement.dataset.direction"), 'down');
+      assert.match(await evaluate("document.querySelector('#task-position').textContent"), /positie 1 van 3 in Werk/);
+    } else {
+      assert.equal(await drag(13, 11, 'before'), true);
+      assert.equal(await evaluate("document.activeElement.closest('li').dataset.id"), '13');
+    }
+    await checkSaved([c, a, b], `${mechanism} in Eigen volgorde naar de eerste plek`);
+    assert.deepEqual(await rows('thuis'), [other]);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(step(13, 'up'))}).disabled`), true);
+    if (mechanism === 'stapknoppen') {
+      await click(step(13, 'down'));
+      await key('Enter', 'Enter', 13);
+    } else assert.equal(await drag(13, 12, 'after'), true);
+    await checkSaved([a, b, c], `${mechanism} in Eigen volgorde naar de laatste plek`);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(step(13, 'down'))}).disabled`), true);
+  }
+
+  const [milk, bread, apples, tea, coffee] = [
+    task(1, 'Melk'), task(2, 'Brood', true), task(3, 'Appels'), task(4, 'Thee', true), task(5, 'Koffie', true),
+  ];
+  for (const mechanism of ['stapknoppen', 'slepen met muis']) {
+    await seed([milk, bread, apples, tea, coffee, other], 'open-first');
+    await click('#toggle-task-ordering');
+    if (mechanism === 'stapknoppen') {
+      await click(step(3, 'up'));
+      assert.match(await evaluate("document.querySelector('#task-position').textContent"), /positie 1 van 2 in Werk, open taken/);
+    } else assert.equal(await drag(3, 1, 'before'), true);
+    await checkSaved([apples, milk, bread, tea, coffee], `${mechanism} in Open taken eerst, open groep`);
+    if (mechanism === 'stapknoppen') {
+      await click(step(5, 'up'));
+      await key('Enter', 'Enter', 13);
+    } else assert.equal(await drag(5, 2, 'before'), true);
+    await checkSaved([apples, milk, coffee, bread, tea], `${mechanism} in Open taken eerst, voltooide groep`);
+    await chooseOrder('insertion');
+    await checkSaved([apples, coffee, milk, bread, tea], `${mechanism}, terug naar Eigen volgorde met vaste groepsplaatsen`);
+  }
+
+  await seed([milk, bread, apples, other], 'open-first');
+  await click('#toggle-task-ordering');
+  assert.deepEqual(await controls(), [true, false, false, true, true, true]);
+  assert.equal(await drag(1, 2, 'before'), false);
+  assert.equal(await drag(1, 14, 'before'), false);
+  assert.equal(await drag(3, 1, 'before', true), false);
+  assert.equal(await evaluate('storedRevision'), 1);
+  assert.deepEqual(await rows(), [milk, apples, bread]);
+  await click(selector(1, '.task-edit'));
+  await browserCommand('Input.insertText', { text: ' concept' });
+  assert.deepEqual(await controls(), [true, true, true, true, true, true]);
+  assert.equal(await drag(3, 1, 'before'), false);
+  assert.equal(await evaluate("document.querySelector('#edit-task-description').value"), 'Melk concept');
+  await click('.task-editor-actions button[type=button]');
+  assert.deepEqual(await controls(), [true, false, false, true, true, true]);
+  await click('#add-rubric');
+  await browserCommand('Input.insertText', { text: 'Concept voor rubriek' });
+  assert.deepEqual(await controls(), [true, true, true, true, true, true]);
+  assert.equal(await drag(3, 1, 'before'), false);
+  assert.equal(await evaluate("document.querySelector('#rubric-name').value"), 'Concept voor rubriek');
+  await click('#cancel-rubric');
+  await checkSaved([milk, apples, bread], 'Ongeldige doelen, Escape en geopende formulieren behouden de volgorde');
+
+  const first = task(20, 'A', false, 'niet-ingedeeld');
+  const completed = task(21, 'B', true);
+  const open = task(22, 'C');
+  const next = task(23, 'D', false, 'thuis');
+  const last = task(24, 'E', true, 'thuis');
+  await seed([first, completed, open, next, last]);
+  await click('#toggle-task-ordering');
+  await click(step(22, 'up'));
+  await click(step(24, 'up'));
+  await click('[data-rubric-id="werk"] .task-add');
+  await browserCommand('Input.insertText', { text: 'Nieuw' });
+  await click('#task-form button[type=submit]');
+  const added = await rows();
+  const newId = added.at(-1).id;
+  assert.ok(![first, completed, open, next, last].some(row => row.id === newId));
+  assert.deepEqual(added, [open, completed, task(newId, 'Nieuw')]);
+  await click(selector(21, '.task-edit'));
+  await evaluate(`(() => {
+    const select = document.querySelector('#edit-task-rubric');
+    select.value = 'thuis';
+    select.dispatchEvent(new Event('change'));
+  })()`);
+  await click('.task-editor-actions button[type=submit]');
+  assert.deepEqual(await rows('thuis'), [last, next, { ...completed, rubricId: 'thuis' }]);
+  await click('#manage-rubrics');
+  await click('#managed-rubrics [data-rubric-id="thuis"] [data-action="delete"]');
+  await click('#save-rubric');
+  await click('#manage-rubrics');
+  const back = [first, ...[last, next, completed].map(row => ({ ...row, rubricId: 'niet-ingedeeld' }))];
+  await checkRows(back, 'niet-ingedeeld', 'Toevoegen en potlood achteraan, verwijderen behoudt de handmatige volgorde');
+  await reloadTab(socket);
+  await checkRows(back, 'niet-ingedeeld', 'Teruggeplaatste taken na herladen');
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.rubric')].map(section => section.dataset.rubricId)"), ['niet-ingedeeld', 'werk']);
+
+  await browserCommand('Emulation.setDeviceMetricsOverride', { width: 320, height: 720, deviceScaleFactor: 1, mobile: true });
+  await browserCommand('Emulation.setTouchEmulationEnabled', { enabled: true });
+  try {
+    const touch = (type, where) => browserCommand('Input.dispatchTouchEvent', { type, touchPoints: where ? [where] : [] });
+    const tabPastTask = async (id, nextId) => {
+      await evaluate(`document.querySelector(${JSON.stringify(selector(id, '.task-remove'))}).focus()`);
+      await key('Tab', 'Tab', 9);
+      assert.deepEqual(await evaluate(`[
+        document.activeElement.closest('li')?.dataset.id,
+        document.activeElement.type
+      ]`), [String(nextId), 'checkbox']);
+    };
+    await seed([milk, bread, apples]);
+    await quiet();
+    await tabPastTask(1, 2);
+    await click('#toggle-task-ordering');
+    assert.equal(await evaluate("document.querySelector('#toggle-task-ordering').textContent"), 'Klaar');
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('[data-id="1"] .task-step')].map(button => [
+      button.textContent, button.getAttribute('aria-label')
+    ])`), [['↑', 'Melk omhoog verplaatsen'], ['↓', 'Melk omlaag verplaatsen']]);
+    await evaluate("document.querySelector('[data-id=\"1\"] .task-remove').focus()");
+    await key('Tab', 'Tab', 9);
+    assert.equal(await evaluate("document.activeElement.getAttribute('aria-label')"), 'Melk omlaag verplaatsen');
+    const start = await point(selector(3, '.task-grip'));
+    const aboveMilk = await point('li[data-id="1"]', .15, false);
+    await touch('touchStart', start);
+    await touch('touchMove', { x: start.x, y: start.y - 20 });
+    await touch('touchMove', aboveMilk);
+    await touch('touchEnd');
+    await settle();
+    await checkRows([apples, milk, bread], 'werk', '320 pixels: Appels via de greep verplaatst');
+    await click(step(2, 'up'));
+    await checkRows([apples, bread, milk], 'werk', '320 pixels: Brood daarna met de pijl verplaatst');
+    assert.deepEqual((await evaluate(`(${fixtureState})()`)).tasks, [apples, bread, milk]);
+    await click('#toggle-task-ordering');
+    await quiet();
+    assert.equal(await evaluate('document.activeElement.id'), 'toggle-task-ordering');
+    await tabPastTask(3, 2);
+    assert.equal(await evaluate('storedRevision'), 3, 'Klaar doet geen extra schrijfactie');
+    await reloadTab(socket);
+    await quiet();
+    await checkRows([apples, bread, milk], 'werk', '320 pixels: volgorde na Klaar en herladen');
+    await click('#toggle-task-ordering');
+    await click(step(1, 'up'));
+    await reloadTab(socket);
+    await quiet();
+    await checkRows([apples, milk, bread], 'werk', '320 pixels: volgorde na herladen zonder Klaar');
+
+    const long = Array.from({ length: 19 }, (_, index) => task(index + 1,
+      index === 1 ? 'Vakantievoorbereidingscontrole'.repeat(7) : `Taak ${index + 1}`, index === 3));
+    await seed(long);
+    await click('#toggle-task-ordering');
+    assert.equal(await evaluate(`document.documentElement.scrollWidth === 320 &&
+      [...document.querySelectorAll('.task-step, .task-grip')].every(element => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.left >= 0 && bounds.right <= 320 && bounds.height >= 44 && bounds.width >= 44;
+      })`), true);
+    const text = await point(selector(2, '.task-description'), .85);
+    const before = await evaluate('scrollY');
+    await touch('touchStart', text);
+    for (const shift of [20, 72, 131]) {
+      await touch('touchMove', { x: text.x, y: text.y - shift });
+      await delay(22);
+    }
+    await touch('touchEnd');
+    assert.ok(await evaluate('scrollY') > before, 'Vegen op taaktekst scrollt de lange lijst');
+    assert.deepEqual(await rows(), long);
+    await seed(long);
+    await click('#toggle-task-ordering');
+
+    const grip = await point(selector(1, '.task-grip'));
+    await touch('touchStart', grip);
+    await touch('touchMove', { x: grip.x, y: grip.y + 35 });
+    await touch('touchCancel');
+    assert.equal(await evaluate('storedRevision'), 1);
+    assert.equal(await evaluate("Boolean(document.querySelector('.task-dragging, .task-drop-before, .task-drop-after'))"), false);
+    await touch('touchStart', grip);
+    await touch('touchMove', { x: grip.x, y: grip.y + 40 });
+    await touch('touchMove', { x: grip.x, y: 703 });
+    let end;
+    for (let attempt = 0; attempt < 160; attempt++) {
+      end = await point('li[data-id="17"]', .15, false);
+      if (end.y < 660) break;
+      await delay(25);
+    }
+    assert.ok(end.y > 55 && end.y < 660, 'Randscrollen brengt taak 17 buiten het oorspronkelijke schermbereik in beeld');
+    await touch('touchMove', { x: grip.x, y: 450 });
+    await delay(50);
+    end = await point('li[data-id="17"]', .15, false);
+    await touch('touchMove', end);
+    await delay(50);
+    const marker = await evaluate(`(() => {
+      const target = document.querySelector('.task-drop-before, .task-drop-after');
+      return target ? [target.dataset.id, target.classList.contains('task-drop-before')] : null;
+    })()`);
+    assert.deepEqual(marker, ['17', true]);
+    await touch('touchEnd');
+    await settle();
+    const resizedOrder = [...long.slice(1, 16), long[0], ...long.slice(16)];
+    await checkRows(resizedOrder, 'werk', 'Aanraaksleepbeweging bij 320 pixels naar taak 17, direct');
+    await reloadTab(socket);
+    await quiet();
+    await checkRows(resizedOrder, 'werk', 'Aanraaksleepbeweging bij 320 pixels naar taak 17, na herladen');
+  } finally {
+    await browserCommand('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await browserCommand('Emulation.clearDeviceMetricsOverride');
+  }
 }
 
 async function checkMobileMigration() {

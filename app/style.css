@@ -5,6 +5,29 @@ body {
   font: 1rem/1.5 system-ui, sans-serif;
 }
 
+.task-list-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem 1rem;
+  margin-block-end: 1rem;
+}
+
+.task-list-header h1 {
+  margin: 0;
+}
+
+.task-list-header button {
+  min-height: 44px;
+  touch-action: manipulation;
+}
+
+.task-list-header button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
 main {
   max-width: 38rem;
   margin: 2rem auto;
@@ -222,6 +245,76 @@ button {
   align-items: start;
   gap: .5rem;
   margin-block: .6rem;
+}
+
+.task-order-controls {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  align-items: center;
+  margin-inline-start: .25rem;
+}
+
+.task-order-controls button, .task-grip {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.task-step:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.task-step {
+  touch-action: manipulation;
+}
+
+.task-step:focus-visible {
+  outline: 2px solid #254a71;
+  outline-offset: 2px;
+}
+
+.task-grip {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  border: 1px solid #65758a;
+  border-radius: .35rem;
+  color: #254a71;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.task-grip[aria-disabled="true"] {
+  opacity: .55;
+  touch-action: auto;
+  cursor: default;
+}
+
+.task-grip.task-dragging {
+  cursor: grabbing;
+  background: #e4ecf5;
+}
+
+.task-drop-before {
+  box-shadow: 0 -3px 0 #254a71;
+}
+
+.task-drop-after {
+  box-shadow: 0 3px 0 #254a71;
+}
+
+@media (min-width: 46rem) {
+  #tasks.ordering-tasks li {
+    grid-template-columns: minmax(0, 1fr) 44px 44px auto;
+  }
+
+  .task-order-controls {
+    grid-column: auto;
+  }
 }
 
 .task-label {

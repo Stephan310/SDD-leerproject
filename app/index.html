@@ -9,7 +9,10 @@
 </head>
 <body>
   <main>
-    <h1>Takenlijst</h1>
+    <header class="task-list-header">
+      <h1>Takenlijst</h1>
+      <button id="toggle-task-ordering" type="button" aria-controls="tasks">Volgorde wijzigen</button>
+    </header>
     <div id="daily-view">
       <form id="task-form" class="rubric-task-form" novalidate hidden>
         <label for="description">Taakomschrijving</label>
@@ -23,13 +26,14 @@
       <div class="task-order">
         <label for="task-order">Taakvolgorde</label>
         <select id="task-order">
-          <option value="insertion">Invoegvolgorde</option>
+          <option value="insertion">Eigen volgorde</option>
           <option value="open-first">Open taken eerst</option>
         </select>
         <p id="task-order-error" role="alert" hidden></p>
       </div>
       <p id="empty">Er zijn nog geen taken.</p>
       <div id="tasks" hidden></div>
+      <p id="task-position" class="visually-hidden" role="status"></p>
     </div>
     <div class="rubric-actions">
       <button id="manage-rubrics" type="button" aria-controls="rubric-management">Rubrieken beheren</button>

@@ -6,6 +6,8 @@ const addButton = form.querySelector('button[type=submit]');
 const taskOrder = document.querySelector('#task-order');
 const taskOrderError = document.querySelector('#task-order-error');
 const list = document.querySelector('#tasks');
+const taskPosition = document.querySelector('#task-position');
+const toggleTaskOrdering = document.querySelector('#toggle-task-ordering');
 const empty = document.querySelector('#empty');
 const dailyView = document.querySelector('#daily-view');
 const manageRubrics = document.querySelector('#manage-rubrics');
@@ -42,6 +44,7 @@ let importedState;
 let importedValues;
 let initialOrder = 'insertion';
 let displayOrder = 'insertion';
+let orderingTasks = false;
 let loadFailed = false;
 let saving = false;
 let nextTaskId = 1;
@@ -159,6 +162,10 @@ function writeState(change, editCheck) {
         }
 
         const changed = change(parsed);
+        if (changed === null) {
+          result = { unchanged: true };
+          return;
+        }
         const next = {
           version: 2,
           revision: current.revision + 1,
@@ -187,7 +194,7 @@ function adoptState(state) {
   initialOrder = state.initialOrder;
 }
 
-async function saveState(change, failureMessage = storageError, editCheck) {
+async function saveState(change, failureMessage = storageError, editCheck, revisionMessage = conflictMessage) {
   if (loadFailed || saving) return false;
   saving = true;
   list.setAttribute('aria-busy', 'true');
@@ -198,8 +205,9 @@ async function saveState(change, failureMessage = storageError, editCheck) {
       storageError.hidden = true;
       return true;
     }
+    if (result?.unchanged) return false;
     if (result?.conflict) editCheck.onConflict(result.conflict);
-    failureMessage.textContent = conflictMessage;
+    failureMessage.textContent = revisionMessage;
   } catch {
     failureMessage.textContent = storageErrorMessage;
   } finally {
@@ -218,7 +226,7 @@ function loadTaskOrder() {
       const order = saved ?? (storedRevision === null && importedState.revision === 0 ? localStorage.getItem(legacyOrderKey) : initialOrder);
       if (order === 'open-first') displayOrder = 'open-first';
     } catch {
-      // De taken blijven beschikbaar in invoegvolgorde.
+      // De taken blijven beschikbaar in Eigen volgorde.
     }
   }
   taskOrder.value = displayOrder;
@@ -234,6 +242,150 @@ function tasksInDisplayOrder(members) {
   }
   return open.concat(completed);
 }
+
+async function moveTaskWithinRubric(taskId, targetId, placement) {
+  if (activeAdd || activeEdit || rubricEdit || taskId === targetId ||
+      (placement !== 'before' && placement !== 'after')) return false;
+
+  const order = displayOrder;
+  const saved = await saveState((current) => {
+    const task = current.tasks.get(taskId);
+    const target = current.tasks.get(targetId);
+    if (!taskCanPass(task, target, order)) return null;
+
+    const inScope = (member) => taskCanPass(task, member, order);
+    const ordered = [...current.tasks.values()];
+    const group = ordered.filter(inScope);
+    const original = group.indexOf(task);
+    group.splice(original, 1);
+    const destination = group.indexOf(target) + (placement === 'after' ? 1 : 0);
+    if (destination === original) return null;
+    group.splice(destination, 0, task);
+
+    const reordered = group.values();
+    current.tasks = new Map(ordered.map((member) => {
+      const next = inScope(member) ? reordered.next().value : member;
+      return [next.id, next];
+    }));
+    return current;
+  }, storageError, undefined, `${conflictMessage} Herlaad de app en probeer opnieuw.`);
+  if (saved) renderTasks();
+  return saved;
+}
+
+function taskCanPass(task, other, order = displayOrder) {
+  return Boolean(task && other && task.rubricId === other.rubricId &&
+    (order !== 'open-first' || task.completed === other.completed));
+}
+
+async function orderTask(taskId, targetId, placement) {
+  if (!orderingTasks) return;
+  taskPosition.textContent = '';
+  if (!await moveTaskWithinRubric(taskId, targetId, placement)) return;
+  const task = tasks.get(taskId);
+  const row = list.querySelector(`li[data-id="${taskId}"]`);
+  const group = [...tasks.values()].filter((member) => taskCanPass(task, member));
+  const name = rubrics.find((rubric) => rubric.id === task.rubricId).name;
+  const status = displayOrder === 'open-first' ? (task.completed ? ', voltooide taken' : ', open taken') : '';
+  const direction = placement === 'before' ? 'up' : 'down';
+  const buttons = row.querySelectorAll('.task-step:not(:disabled)');
+  ([...buttons].find((button) => button.dataset.direction === direction) ?? buttons[0])?.focus();
+  taskPosition.textContent = `${task.description}, positie ${group.indexOf(task) + 1} van ${group.length} in ${name}${status}.`;
+}
+
+let taskDrag = null;
+
+function showTaskDrop(drag) {
+  drag.target?.classList.remove('task-drop-before', 'task-drop-after');
+  const row = document.elementFromPoint(drag.x, drag.y)?.closest('#tasks li[data-id]');
+  const other = tasks.get(Number(row?.dataset.id));
+  drag.target = null;
+  if (other?.id === drag.taskId || !taskCanPass(tasks.get(drag.taskId), other)) return;
+  const bounds = row.getBoundingClientRect();
+  drag.placement = drag.y < bounds.top + bounds.height / 2 ? 'before' : 'after';
+  drag.target = row;
+  row.classList.add(`task-drop-${drag.placement}`);
+}
+
+function scrollTaskDrag(drag) {
+  const edge = 56;
+  const height = document.documentElement.clientHeight;
+  const amount = Math.max(0, edge - drag.y);
+  const below = Math.max(0, drag.y - (height - edge));
+  if (drag.y >= 0 && drag.y < height && (amount || below)) {
+    window.scrollBy(0, Math.round((below - amount) / 3));
+    showTaskDrop(drag);
+  }
+  drag.frame = requestAnimationFrame(() => scrollTaskDrag(drag));
+}
+
+function cancelTaskDrag() {
+  if (!taskDrag) return;
+  const { grip, pointerId, target, frame } = taskDrag;
+  taskDrag = null;
+  cancelAnimationFrame(frame);
+  grip.classList.remove('task-dragging');
+  target?.classList.remove('task-drop-before', 'task-drop-after');
+  if (grip.hasPointerCapture(pointerId)) grip.releasePointerCapture(pointerId);
+}
+
+list.addEventListener('pointerdown', (event) => {
+  const grip = event.target.closest('.task-grip');
+  if (!grip || grip.getAttribute('aria-disabled') === 'true' || saving || taskDrag ||
+      !event.isPrimary || event.button !== 0) return;
+  taskDrag = {
+    grip, taskId: Number(grip.closest('li').dataset.id), pointerId: event.pointerId,
+    startX: event.clientX, startY: event.clientY, frame: 0,
+  };
+  grip.setPointerCapture(event.pointerId);
+});
+
+list.addEventListener('pointermove', (event) => {
+  const drag = taskDrag;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  if (!drag.frame) {
+    if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 6) return;
+    drag.grip.classList.add('task-dragging');
+    drag.frame = requestAnimationFrame(() => scrollTaskDrag(drag));
+  }
+  showTaskDrop(drag);
+});
+
+list.addEventListener('pointerup', (event) => {
+  const drag = taskDrag;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  if (drag.frame) {
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    showTaskDrop(drag);
+  }
+  const targetId = Number(drag.target?.dataset.id);
+  cancelTaskDrag();
+  if (targetId) void orderTask(drag.taskId, targetId, drag.placement);
+});
+
+for (const type of ['pointercancel', 'lostpointercapture']) {
+  list.addEventListener(type, (event) => {
+    if (taskDrag?.pointerId === event.pointerId) cancelTaskDrag();
+  });
+}
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && taskDrag) {
+    event.preventDefault();
+    cancelTaskDrag();
+  }
+});
+
+toggleTaskOrdering.addEventListener('click', () => {
+  if (saving || toggleTaskOrdering.disabled) return;
+  orderingTasks = !orderingTasks;
+  taskPosition.textContent = '';
+  renderTasks();
+  toggleTaskOrdering.focus();
+});
 
 function finishTaskEdit(taskId) {
   activeEdit = null;
@@ -378,7 +530,12 @@ function createTaskEditor(taskId) {
 }
 
 function renderTasks() {
+  cancelTaskDrag();
   const unavailable = loadFailed || activeEdit !== null || activeAdd !== null || rubricEdit !== null;
+  toggleTaskOrdering.textContent = orderingTasks ? 'Klaar' : 'Volgorde wijzigen';
+  toggleTaskOrdering.disabled = unavailable;
+  toggleTaskOrdering.hidden = !management.hidden;
+  list.classList.toggle('ordering-tasks', orderingTasks);
   manageRubrics.disabled = unavailable;
   addRubric.disabled = unavailable;
   description.disabled = loadFailed || rubricEdit !== null;
@@ -462,7 +619,10 @@ function renderTasks() {
       description.focus();
     });
     header.append(heading, plus);
-    for (const task of tasksInDisplayOrder(members)) rows.append(createTaskRow(task));
+    const displayed = tasksInDisplayOrder(members);
+    for (const [index, task] of displayed.entries()) {
+      rows.append(createTaskRow(task, displayed[index - 1], displayed[index + 1], unavailable));
+    }
     section.append(header);
     if (adding) section.append(form);
     section.append(rows);
@@ -470,7 +630,7 @@ function renderTasks() {
   }
 }
 
-function createTaskRow(task) {
+function createTaskRow(task, previous, next, orderingDisabled) {
   const row = document.createElement('li');
   const label = document.createElement('label');
   const checkTarget = document.createElement('span');
@@ -537,8 +697,36 @@ function createTaskRow(task) {
   });
   row.dataset.id = task.id;
   row.append(label, edit, remove);
+  if (orderingTasks) row.append(createTaskOrderControls(task, previous, next, orderingDisabled));
   if (activeEdit?.taskId === task.id) row.append(createTaskEditor(task.id));
   return row;
+}
+
+function createTaskOrderControls(task, previous, next, orderingDisabled) {
+  const ordering = document.createElement('div');
+  const grip = document.createElement('span');
+  ordering.className = 'task-order-controls';
+  grip.className = 'task-grip';
+  grip.textContent = '↕';
+  grip.title = 'Taak verslepen';
+  grip.setAttribute('aria-hidden', 'true');
+  grip.setAttribute('aria-disabled', String(orderingDisabled ||
+    (!taskCanPass(task, previous) && !taskCanPass(task, next))));
+  ordering.append(grip);
+  for (const [symbol, label, direction, placement, neighbor] of [
+    ['↑', 'omhoog', 'up', 'before', previous], ['↓', 'omlaag', 'down', 'after', next],
+  ]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'task-step';
+    button.dataset.direction = direction;
+    button.textContent = symbol;
+    button.setAttribute('aria-label', `${task.description} ${label} verplaatsen`);
+    button.disabled = orderingDisabled || !taskCanPass(task, neighbor);
+    button.addEventListener('click', () => void orderTask(task.id, neighbor.id, placement));
+    ordering.append(button);
+  }
+  return ordering;
 }
 
 function managementButton(label, rubric, action, handleClick, disabled = false) {
@@ -694,7 +882,9 @@ manageRubrics.addEventListener('click', () => {
   const opening = management.hidden;
   management.hidden = !opening;
   dailyView.hidden = opening;
+  if (opening) orderingTasks = false;
   manageRubrics.textContent = opening ? 'Terug naar taken' : 'Rubrieken beheren';
+  renderTasks();
   renderManagement();
 });
 addRubric.addEventListener('click', () => openRubricForm('add'));
