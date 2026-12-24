@@ -1,2 +1,2 @@
 // T19a: tijdelijke proef voor de verplichte syntaxiscontrole.
-const controle = ;
+const controle = true;
