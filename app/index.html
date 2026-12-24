@@ -29,7 +29,23 @@
           <option value="insertion">Eigen volgorde</option>
           <option value="open-first">Open taken eerst</option>
         </select>
+        <button id="open-search" type="button" aria-label="Taken zoeken" aria-expanded="false" aria-controls="search-panel" disabled>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="10" cy="10" r="7"/>
+            <path d="M15 15l6 6" stroke-linecap="round"/>
+          </svg>
+        </button>
         <p id="task-order-error" role="alert" hidden></p>
+      </div>
+      <div id="search-panel" role="search" hidden>
+        <label for="task-search">Zoeken in taken en rubrieken</label>
+        <div class="entry">
+          <input id="task-search" inputmode="search" autocomplete="off" aria-controls="tasks">
+          <button id="clear-search" type="button">Wissen</button>
+          <button id="close-search" type="button">Sluiten</button>
+        </div>
+        <p id="search-status" role="status"></p>
+        <small id="search-hint" hidden>Rubrieken blijven open en taken ordenen is tijdelijk uitgeschakeld.</small>
       </div>
       <p id="empty">Er zijn nog geen taken.</p>
       <div id="tasks" hidden></div>

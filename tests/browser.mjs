@@ -199,7 +199,13 @@ function browserActions(doc, wait = waitForStorage) {
       order.dispatchEvent(new doc.defaultView.Event('change'));
       await settled();
     };
-    return { doc, add, toggle, remove, tasks, order, chooseOrder, settled };
+    const search = (text) => {
+      doc.querySelector('#open-search').click();
+      const input = doc.querySelector('#task-search');
+      input.value = text;
+      input.dispatchEvent(new doc.defaultView.Event('input'));
+    };
+    return { doc, add, toggle, remove, tasks, order, chooseOrder, settled, search };
 }
 
 function rubricSummary(doc) {
@@ -369,7 +375,7 @@ async function checkTabWrites({ concurrent, attempt = 1 }) {
   });
 }
 
-async function checkEditConflict(choice) {
+async function checkEditConflict(choice, filtered = false) {
   await withSecondTab(async ([tabA, tabB]) => {
     const seed = {
       version: 2, revision: 1, initialOrder: 'insertion',
@@ -400,6 +406,7 @@ async function checkEditConflict(choice) {
     await evaluate(`(${fixtureState})('write', ${JSON.stringify(seed)})`);
     await reloadTab(tabA);
     await reloadTab(tabB);
+    if (filtered) await act(tabB, `(${browserActions})(document, ${waitForStorage}).search('melk');`);
     await enter(tabA, 'Havermelk kopen');
     await enter(tabB, 'Melk en brood kopen');
     assert.deepEqual(await Promise.all([tabA, tabB].map((tab) => evaluate('storedRevision', tab))), [1, 1]);
@@ -423,18 +430,25 @@ async function checkEditConflict(choice) {
       assert.match(repeated[2], /Melk en brood kopen/);
       assert.deepEqual(await stored(), afterLatest);
     }
+    if (filtered) {
+      assert.equal(await evaluate("document.querySelector('#clear-search').disabled", tabB), true);
+    }
     const keep = choice === 'behouden';
     await choose(keep ? 'Opgeslagen tekst behouden' : 'Eigen concept opslaan');
     assert.equal(await evaluate("Boolean(document.querySelector('.task-editor'))", tabB), false);
     const expected = keep ? 'Havermelk kopen' : 'Melk en brood kopen';
     assert.equal(await evaluate("document.querySelector('[data-id=\"1\"] .task-description').textContent", tabB), expected);
+    if (filtered) {
+      assert.deepEqual(await evaluate("[document.querySelector('#task-search').value, document.querySelector('#search-status').textContent, document.querySelector('#clear-search').disabled]", tabB),
+        ['melk', '1 taak gevonden.', false]);
+    }
     if (keep) assert.deepEqual(await stored(), afterA);
     for (const tab of [tabA, tabB]) {
       await reloadTab(tab);
       const tasks = await evaluate(`(${browserActions})(document, ${waitForStorage}).tasks()`, tab);
       assert.deepEqual(tasks, [[expected, false]]);
     }
-    console.log(`OK Taakconflict in twee Edge-tabbladen: ${choice}`);
+    console.log(`OK Taakconflict in twee tabbladen${filtered ? ' met zoekfilter' : ''}: ${choice}`);
   });
 }
 
@@ -623,6 +637,39 @@ async function checkInterface(width, touch) {
   await addText(short);
   await addText(long);
 
+  assert.deepEqual(await inFrame(doc => [doc.querySelector('#search-panel').hidden,
+    doc.querySelector('#open-search').getAttribute('aria-label')]), [true, 'Taken zoeken']);
+  if (touch) await tap('#open-search');
+  else {
+    await inFrame(doc => doc.querySelector('#open-search').focus());
+    await key('Enter', 'Enter', 13);
+  }
+  assert.equal(await inFrame(doc => doc.activeElement.id), 'task-search');
+  await browserCommand('Input.insertText', { text: 'wandelroute'.repeat(8) });
+  assert.equal((await rows()).length, 1);
+  assert.ok(await noOverflow());
+  assert.deepEqual(await inFrame(doc => [doc.activeElement.selectionStart, doc.querySelector('#search-status').textContent]),
+    [88, '1 taak gevonden.']);
+  if (touch) {
+    assert.equal(await inFrame(doc => {
+      const [clear, close] = [...doc.querySelectorAll('#search-panel button')].map(button => button.getBoundingClientRect());
+      return clear.top === close.top && [clear, close].every(rect => rect.height >= 44 && rect.width >= 44);
+    }), true);
+    await tap('#clear-search');
+  } else {
+    await key('Tab', 'Tab', 9);
+    await key('Enter', 'Enter', 13);
+  }
+  assert.equal(await inFrame(doc => doc.activeElement.id), 'task-search');
+  assert.equal((await rows()).length, 2);
+  await browserCommand('Input.insertText', { text: 'xyz' });
+  assert.equal((await rows()).length, 0);
+  if (touch) await tap('#close-search');
+  else await key('Escape', 'Escape', 27);
+  assert.deepEqual(await inFrame(doc => [doc.activeElement.id, doc.querySelector('#search-panel').hidden]),
+    ['open-search', true]);
+  assert.equal((await rows()).length, 2);
+
   const geometry = await inFrame((doc) => ({
     width: doc.defaultView.innerWidth,
     rows: [...doc.querySelectorAll('#tasks li')].map((row) => {
@@ -658,6 +705,8 @@ async function checkInterface(width, touch) {
     assert.equal(await inFrame((doc) => doc.activeElement.selectedOptions[0].textContent), 'Open taken eerst');
     await key('ArrowUp', 'ArrowUp', 38);
     assert.equal(await inFrame((doc) => doc.activeElement.selectedOptions[0].textContent), 'Eigen volgorde');
+    await key('Tab', 'Tab', 9);
+    assert.equal(await inFrame(doc => doc.activeElement.id), 'open-search');
     await key('Tab', 'Tab', 9);
     await key('Tab', 'Tab', 9);
     await key('Tab', 'Tab', 9);
@@ -808,10 +857,163 @@ async function checkInterface(width, touch) {
   await evaluate("document.querySelector('#interface-frame').remove()");
 }
 
+async function checkSearch() {
+  const state = {
+    version: 2, revision: 1, initialOrder: 'insertion',
+    rubrics: [
+      { id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false },
+      { id: 'werk', name: 'Werk', color: 'green', collapsed: true },
+      { id: 'thuis', name: 'Thuis', color: 'blue', collapsed: true },
+      { id: 'leeg', name: 'Melk', color: 'gray', collapsed: false },
+    ],
+    tasks: [
+      { id: 1, description: 'Melk kopen', completed: true, rubricId: 'werk' },
+      { id: 2, description: 'Werkplan.', completed: false, rubricId: 'werk' },
+      { id: 3, description: 'Melk kopen', completed: false, rubricId: 'werk' },
+      { id: 4, description: 'Melk halen', completed: false, rubricId: 'thuis' },
+    ],
+  };
+  await check('Woorddelen, beide velden, dubbelen, lege rubrieken en herstel', async ({
+    open, fixture, inputValue, summarizeRubrics, orderKey,
+  }) => {
+    await fixture('write', inputValue);
+    const { doc, search } = await open('observe');
+    const ids = text => {
+      search(text);
+      return [...doc.querySelectorAll('#tasks li')].map(row => Number(row.dataset.id));
+    };
+    const filtered = ids('  KOP   wEr MEL mel  ');
+    const counts = summarizeRubrics(doc);
+    const cases = ['werk', 'melk', 'THU hal', '.', 'melk plan', '   '].map(ids);
+    return [filtered, counts, cases, summarizeRubrics(doc).map(r => r.slice(2, 5)),
+      doc.defaultView.storageCalls, localStorage.getItem(orderKey), await fixture()];
+  }, [[1, 3], [['Werk', 'green', 'true', '○ 1', '✓ 1', ['Melk kopen', 'Melk kopen'], false]],
+    [[1, 2, 3], [1, 3, 4], [4], [2], [], [1, 2, 3, 4]],
+    [['true', '○ 0', '✓ 0'], ['false', '○ 2', '✓ 1'], ['false', '○ 1', '✓ 0'], ['true', '○ 0', '✓ 0']],
+    [], null, state], state);
+
+  await check('Geen resultaten, lege lijst en leesfout', async ({ doc, search, open }) => {
+    search('niets');
+    const result = [doc.querySelector('#empty').hidden, doc.querySelector('#search-status').textContent];
+    doc.querySelector('#clear-search').click();
+    const failed = (await open('state-read-denied')).doc;
+    return [...result, doc.querySelector('#empty').hidden, doc.querySelector('.task-add').disabled,
+      failed.querySelector('#open-search').disabled, failed.querySelector('#storage-error').hidden,
+      failed.querySelector('#search-status').textContent, failed.defaultView.storageCalls];
+  }, [true, '0 taken gevonden. Probeer een andere zoekopdracht.', false, false, true, false, '', []]);
+
+  await check('Toevoegen en concepten bij actief zoeken', async ({ open, fixture, inputValue }) => {
+    await fixture('write', inputValue);
+    const { doc, search, add, tasks } = await open();
+    const get = selector => doc.querySelector(selector);
+    search('werk melk');
+    get('.task-add').click();
+    get('#description').value = 'Concept';
+    const locked = () => ['#open-search', '#task-search', '#clear-search', '#close-search'].every(s => get(s).disabled);
+    const result = [locked()];
+    get('#clear-search').click();
+    get('#close-search').click();
+    result.push(get('#description').value, get('#task-search').value);
+    get('#cancel-add-task').click();
+    await add('Brood', 'werk');
+    result.push(get('#search-status').textContent);
+    await add('Melk halen', 'werk');
+    result.push(tasks().length, get('#search-status').textContent);
+    get('#add-rubric').click();
+    get('#rubric-name').value = 'Naam';
+    result.push(locked());
+    get('#cancel-rubric').click();
+    get('#clear-search').click();
+    return [...result, tasks().map(t => t[0]), get('[data-rubric-id="werk"] ul').hidden, locked()];
+  }, [true, 'Concept', 'werk melk', '2 taken gevonden. Taak opgeslagen, maar deze valt buiten de zoekresultaten.',
+    3, '3 taken gevonden.', true, ['Melk kopen', 'Werkplan.', 'Melk kopen', 'Brood', 'Melk halen', 'Melk halen'], true, false], state);
+
+  await check('Beheer houdt filter vast bij hernoemen en verwijderen', async ({ open, fixture, inputValue }) => {
+    await fixture('write', inputValue);
+    const { doc, search, settled, tasks } = await open();
+    const click = selector => doc.querySelector(selector).click();
+    search('werk');
+    click('#manage-rubrics');
+    const count = doc.querySelectorAll('#managed-rubrics li').length;
+    click('[data-action=rename]');
+    doc.querySelector('#rubric-name').value = 'Kantoor';
+    click('#save-rubric');
+    await settled();
+    click('#manage-rubrics');
+    const renamed = tasks();
+    click('#manage-rubrics');
+    click('[data-action=delete]');
+    click('#save-rubric');
+    await settled();
+    click('#manage-rubrics');
+    return [count, renamed, tasks(), doc.querySelector('.rubric-name').textContent, doc.querySelector('#task-search').value];
+  }, [4, [['Werkplan.', false]], [['Werkplan.', false]], 'Niet ingedeeld', 'werk'], state);
+
+  await check('Bewerken, verplaatsen en laatste treffer verwijderen', async ({ open, fixture, inputValue, reload }) => {
+    await fixture('write', inputValue);
+    const { doc, search, settled, remove } = await open();
+    const get = selector => doc.querySelector(selector);
+    const edit = async (field, value) => {
+      get('.task-edit').click();
+      const input = get(field);
+      input.value = value;
+      input.dispatchEvent(new Event(field === '#edit-task-rubric' ? 'change' : 'input'));
+      get('.task-editor [type=submit]').click();
+      await settled();
+    };
+    search('kop');
+    get('.task-edit').click();
+    const draft = get('#edit-task-description');
+    draft.value = 'Annuleren';
+    draft.dispatchEvent(new Event('input'));
+    get('#close-search').click();
+    const protectedDraft = [get('#close-search').disabled, draft.value, get('#task-search').value];
+    get('.task-editor button[type=button]').click();
+    const afterCancel = get('.task-description').textContent;
+    await edit('#edit-task-rubric', 'thuis');
+    const result = [protectedDraft, afterCancel, doc.activeElement.closest('li').dataset.id, get('[data-rubric-id="thuis"] ul').hidden,
+      (await fixture()).tasks.map(t => [t.id, t.completed])];
+    await edit('#edit-task-description', 'Mail');
+    result.push(get('#search-status').textContent, doc.activeElement.id);
+    await remove(0);
+    result.push(doc.activeElement.id, get('#tasks').childElementCount, get('#empty').hidden);
+    search('werk mail');
+    await edit('#edit-task-rubric', 'thuis');
+    result.push(get('#tasks li'), doc.activeElement.id);
+    const restored = (await reload()).doc;
+    return [...result, restored.querySelector('#search-panel').hidden, restored.querySelector('#task-search').value,
+      restored.querySelector('[data-rubric-id="thuis"] ul').hidden, (await fixture()).tasks.map(t => t.id)];
+  }, [[true, 'Annuleren', 'kop'], 'Melk kopen', '1', false, [[2, false], [3, false], [4, false], [1, true]], '1 taak gevonden. De taak valt buiten de zoekresultaten.', 'task-search',
+    'task-search', 0, true, null, 'task-search', true, '', true, [2, 4, 3]], state);
+
+  await check('Geweigerde opslag houdt filter en concept intact', async ({ open, fixture, inputValue }) => {
+    await fixture('write', inputValue);
+    const { doc, search, settled, remove, toggle } = await open('write-denied');
+    const get = selector => doc.querySelector(selector);
+    search('kop');
+    await toggle(0);
+    const checked = get('.task-check input').checked;
+    await remove(0);
+    const error = !get('#storage-error').hidden;
+    get('.task-edit').click();
+    get('#edit-task-description').value = 'Anders';
+    get('#edit-task-rubric').value = 'thuis';
+    get('#edit-task-rubric').dispatchEvent(new Event('change'));
+    get('.task-editor [type=submit]').click();
+    await settled();
+    get('#clear-search').click();
+    const result = [checked, error, get('#edit-task-error').hidden, get('#edit-task-description').value,
+      get('#edit-task-rubric').value, get('#task-search').disabled, get('#search-status').textContent];
+    get('.task-editor button[type=button]').click();
+    return [...result, get('#task-search').value, get('#task-search').disabled, await fixture()];
+  }, [true, true, false, 'Anders', 'thuis', true, '2 taken gevonden.', 'kop', false, state], state);
+}
+
 async function runBrowserSuite() {
   const response = await fetch(url);
   assert.equal(response.status, 200);
   await openBrowser();
+  await checkSearch();
   await checkTaskOrderingInterface();
   await checkTaskOrdering();
 
@@ -1791,7 +1993,10 @@ async function runBrowserSuite() {
     ['5', 'C', true, 'true'], moved]);
   console.log('OK Verplaatste en hernoemde taak na volledige Edge-herstart');
 
-  for (const choice of ['behouden', 'eigen concept', 'nieuw conflict']) await checkEditConflict(choice);
+  for (const choice of ['behouden', 'eigen concept', 'nieuw conflict']) {
+    await checkEditConflict(choice);
+    await checkEditConflict(choice, true);
+  }
   await checkTabWrites({ concurrent: false });
   await checkTabWrites({ concurrent: true });
   await checkInterface(1366, false);
@@ -1837,6 +2042,29 @@ async function checkTaskOrdering() {
     }, [expected, expected === 'open-first' ? 'Open taken eerst' : 'Eigen volgorde', visible, base, preference, true],
     { base, preference, fault });
   }
+
+  const calls = makeState([[1, 'Bel A', true, 'werk'], [2, 'Lezen', false, 'werk'], [3, 'Bel B', false, 'werk']]);
+  await check('Bel A en Bel B behouden hun eigen posities bij filteren en afvinken', async ({
+    fixture, inputValue, open, orderKey,
+  }) => {
+    await fixture('write', inputValue);
+    localStorage.setItem(orderKey, 'open-first');
+    const { doc, search, tasks, toggle, chooseOrder, order } = await open('order-write-denied');
+    search('bel');
+    const ids = () => tasks().map(t => t[0]);
+    const result = [ids()];
+    await toggle(0);
+    result.push(ids());
+    await toggle(1);
+    result.push(ids());
+    await chooseOrder('insertion');
+    result.push(order.value, doc.querySelector('#task-order-error').hidden, ids());
+    doc.querySelector('#clear-search').click();
+    const normal = await open();
+    await normal.chooseOrder('insertion');
+    return [...result, normal.tasks(), (await fixture()).tasks];
+  }, [['Bel B', 'Bel A'], ['Bel A', 'Bel B'], ['Bel B', 'Bel A'], 'open-first', false,
+    ['Bel B', 'Bel A'], [['Bel A', true], ['Lezen', false], ['Bel B', false]], calls.tasks], calls);
 
   const grouped = makeState([
     [1, 'Melk', false, 'werk'], [4, 'Thee', true, 'thuis'], [2, 'Brood', true, 'werk'],
@@ -2055,6 +2283,8 @@ async function checkTaskOrderingInterface() {
       await mouse('mouseMoved', { x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction }, true);
     }
     if (escape) await key('Escape', 'Escape', 27);
+    // Chromium kan de laatste pointermove tot het volgende frame samenvoegen.
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
     const indicated = await evaluate(`Boolean(document.querySelector('li[data-id="${to}"].task-drop-${placement}'))`);
     await mouse('mouseReleased', end);
     await settle();
@@ -2064,6 +2294,31 @@ async function checkTaskOrderingInterface() {
   await browserCommand('Emulation.setDeviceMetricsOverride', { width: 1000, height: 900, deviceScaleFactor: 1, mobile: false });
   const [a, b, c, other] = [task(11, 'Lezen'), task(12, 'Wandelen'), task(13, 'Lezen', true), task(14, 'Reizen', false, 'thuis')];
   const controls = () => evaluate(`[...document.querySelectorAll('[data-rubric-id="werk"] .task-step')].map(button => button.disabled)`);
+  await seed([a, b, c, other]);
+  await click('#toggle-task-ordering');
+  const gripStart = await point(selector(13, '.task-grip'));
+  const target = await point(selector(11, '.task-description'));
+  await mouse('mousePressed', gripStart, true);
+  await mouse('mouseMoved', target, true);
+  await evaluate(`(${browserActions})(document, ${waitForStorage}).search('lezen')`);
+  await mouse('mouseReleased', target);
+  await quiet();
+  await key('Tab', 'Tab', 9);
+  assert.equal(await evaluate('document.activeElement.id'), 'clear-search');
+  assert.equal(await evaluate("document.querySelector('#toggle-task-ordering').disabled"), true);
+  await checkRows([a, c], 'werk', 'Zoeken breekt een lopende sleepactie af');
+  await click('#clear-search');
+  await quiet();
+  await checkRows([a, b, c], 'werk', 'Wissen behoudt ook de verborgen positie');
+  assert.equal(await evaluate('storedRevision'), 1);
+  await click('#close-search');
+  await click('#toggle-task-ordering');
+  assert.equal(await drag(13, 11, 'before'), true);
+  await click(step(13, 'down'));
+  await checkRows([a, c, b], 'werk', 'Eerste stap na hervatten van ordenen');
+  await click(step(13, 'down'));
+  await checkRows([a, b, c], 'werk', 'Beide manieren van ordenen werken weer');
+
   for (const mechanism of ['stapknoppen', 'slepen met muis']) {
     await seed([a, b, c, other]);
     await quiet();
@@ -2339,11 +2594,34 @@ async function checkMobileMigration() {
   const remaining = ['Niet ingedeeld', 'gray', 'true', '○ 1', '✓ 0', [legacy[1].description], false];
   assert.deepEqual(await summary(), [remaining, open]);
   await tap('.rubric:last-child .rubric-toggle');
+  await evaluate(`(${traceTaskStorage})('zoekproef')`);
+  await tap('#open-search');
+  await browserCommand('Input.insertText', { text: 'vakantie voltooide' });
+  assert.deepEqual(await summary(), [[name, 'gray', 'true', '○ 0', '✓ 1', [legacy[0].description], false]]);
+  assert.deepEqual(await evaluate('taskStorageProbe.entries'), []);
+  await tap('[data-id="11"] .task-check');
+  assert.deepEqual(await summary(), [[name, 'gray', 'true', '○ 1', '✓ 0', [legacy[0].description], false]]);
+  await tap('[data-id="11"] .task-check');
   await restartBrowser();
+  assert.deepEqual(await evaluate("[document.querySelector('#search-panel').hidden, document.querySelector('#task-search').value]"), [true, '']);
   await mobile();
   assert.deepEqual(await summary(), [remaining, [name, 'gray', 'false', '○ 1', '✓ 1', moved, true]]);
   await tap('.rubric:last-child .rubric-toggle');
   assert.deepEqual(await summary(), [remaining, open]);
+  await tap('#open-search');
+  await browserCommand('Input.insertText', { text: 'voltooide' });
+  await tap('[data-id="11"] .task-edit');
+  await evaluate(`(() => {
+    const select = document.querySelector('#edit-task-rubric');
+    select.value = 'niet-ingedeeld';
+    select.dispatchEvent(new Event('change'));
+  })()`);
+  await tap('.task-editor button[type=submit]');
+  assert.deepEqual(await summary(), [['Niet ingedeeld', 'gray', 'true', '○ 0', '✓ 1', [legacy[0].description], false]]);
+  await tap('.task-remove');
+  assert.equal(await evaluate("document.querySelector('#search-status').textContent.startsWith('0 taken')"), true);
+  await tap('#clear-search');
+  assert.deepEqual(await summary(), [remaining, [name, 'gray', 'true', '○ 1', '✓ 0', [description], false]]);
   console.log('OK Volledige aanraakroute op 320 CSS-pixels met oude taken, lange tekst en Edge-herstart');
 }
 
@@ -2422,6 +2700,10 @@ async function checkVersionRollback() {
     assert.notEqual(changed, before);
 
     await openVersion(1);
+    assert.deepEqual(await evaluate(`(${rubricSummary})(document)`), current);
+    await evaluate(`(${browserActions})(document, ${waitForStorage}).search('vak pas')`);
+    assert.deepEqual(await rows(), [['Paspoort controleren', false]]);
+    await evaluate("document.querySelector('#close-search').click()");
     assert.deepEqual(await evaluate(`(${rubricSummary})(document)`), current);
     assert.equal(await raw(), changed);
     console.log(`OK Versiewissel met ${previousCommit} op één testadres: oude opslag intact, eigen taak en indeling hersteld`);

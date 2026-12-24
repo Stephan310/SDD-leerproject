@@ -8,6 +8,13 @@ const taskOrderError = document.querySelector('#task-order-error');
 const list = document.querySelector('#tasks');
 const taskPosition = document.querySelector('#task-position');
 const toggleTaskOrdering = document.querySelector('#toggle-task-ordering');
+const openSearch = document.querySelector('#open-search');
+const searchPanel = document.querySelector('#search-panel');
+const searchField = document.querySelector('#task-search');
+const clearSearch = document.querySelector('#clear-search');
+const closeSearch = document.querySelector('#close-search');
+const searchStatus = document.querySelector('#search-status');
+const searchHint = document.querySelector('#search-hint');
 const empty = document.querySelector('#empty');
 const dailyView = document.querySelector('#daily-view');
 const manageRubrics = document.querySelector('#manage-rubrics');
@@ -44,6 +51,7 @@ let importedState;
 let importedValues;
 let initialOrder = 'insertion';
 let displayOrder = 'insertion';
+let query = '';
 let orderingTasks = false;
 let loadFailed = false;
 let saving = false;
@@ -232,6 +240,45 @@ function loadTaskOrder() {
   taskOrder.value = displayOrder;
 }
 
+function updateSearch(value) {
+  if (saving || searchField.disabled) {
+    searchField.value = query;
+    return;
+  }
+  query = value;
+  searchField.value = value;
+  if (query.trim()) {
+    orderingTasks = false;
+    taskPosition.textContent = '';
+  }
+  renderTasks();
+}
+
+openSearch.addEventListener('click', () => {
+  searchPanel.hidden = false;
+  openSearch.setAttribute('aria-expanded', 'true');
+  searchField.focus();
+});
+searchField.addEventListener('input', () => updateSearch(searchField.value));
+clearSearch.addEventListener('click', () => {
+  if (saving) return;
+  updateSearch('');
+  searchField.focus();
+});
+closeSearch.addEventListener('click', () => {
+  if (saving) return;
+  updateSearch('');
+  searchPanel.hidden = true;
+  openSearch.setAttribute('aria-expanded', 'false');
+  openSearch.focus();
+});
+searchField.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !event.isComposing) {
+    event.preventDefault();
+    closeSearch.click();
+  }
+});
+
 function tasksInDisplayOrder(members) {
   if (displayOrder !== 'open-first') return members;
 
@@ -244,7 +291,7 @@ function tasksInDisplayOrder(members) {
 }
 
 async function moveTaskWithinRubric(taskId, targetId, placement) {
-  if (activeAdd || activeEdit || rubricEdit || taskId === targetId ||
+  if (query.trim() || activeAdd || activeEdit || rubricEdit || taskId === targetId ||
       (placement !== 'before' && placement !== 'after')) return false;
 
   const order = displayOrder;
@@ -390,7 +437,13 @@ toggleTaskOrdering.addEventListener('click', () => {
 function finishTaskEdit(taskId) {
   activeEdit = null;
   renderTasks();
-  (list.querySelector(`li[data-id="${taskId}"] .task-edit`) ?? list.querySelector('.task-add'))?.focus();
+  const pencil = list.querySelector(`li[data-id="${taskId}"] .task-edit`);
+  if (!pencil && query.trim()) {
+    if (tasks.has(taskId)) searchStatus.textContent += ' De taak valt buiten de zoekresultaten.';
+    searchField.focus();
+  } else {
+    (pencil ?? list.querySelector('.task-add'))?.focus();
+  }
 }
 
 function createTaskEditor(taskId) {
@@ -468,8 +521,7 @@ function createTaskEditor(taskId) {
       if (moving) {
         if (!current.rubrics.some((rubric) => rubric.id === rubricId)) throw new Error('De doelrubriek bestaat niet meer');
         current.tasks.delete(taskId);
-        current.rubrics = current.rubrics.map((rubric) =>
-          rubric.id === rubricId ? { ...rubric, collapsed: false } : rubric);
+        if (!query.trim()) expandRubric(current, rubricId);
       }
       current.tasks.set(taskId, {
         ...task, description: draft === base.description ? task.description : draft,
@@ -529,11 +581,20 @@ function createTaskEditor(taskId) {
   return editor;
 }
 
+function expandRubric(current, rubricId) {
+  current.rubrics = current.rubrics.map((rubric) =>
+    rubric.id === rubricId ? { ...rubric, collapsed: false } : rubric);
+}
+
 function renderTasks() {
   cancelTaskDrag();
   const unavailable = loadFailed || activeEdit !== null || activeAdd !== null || rubricEdit !== null;
   toggleTaskOrdering.textContent = orderingTasks ? 'Klaar' : 'Volgorde wijzigen';
-  toggleTaskOrdering.disabled = unavailable;
+  const searching = Boolean(query.trim());
+  for (const control of [openSearch, searchField, clearSearch, closeSearch]) {
+    control.disabled = unavailable;
+  }
+  toggleTaskOrdering.disabled = unavailable || searching;
   toggleTaskOrdering.hidden = !management.hidden;
   list.classList.toggle('ordering-tasks', orderingTasks);
   manageRubrics.disabled = unavailable;
@@ -544,13 +605,27 @@ function renderTasks() {
   form.hidden = activeAdd === null;
   list.replaceChildren();
   list.hidden = loadFailed;
-  empty.hidden = loadFailed || tasks.size !== 0;
+  empty.hidden = loadFailed || searching || tasks.size !== 0;
+  searchHint.hidden = !searching;
   if (loadFailed) return;
 
   const grouped = new Map(rubrics.map((rubric) => [rubric.id, []]));
   for (const task of tasks.values()) grouped.get(task.rubricId).push(task);
+
+  const words = searching ? query.trim().toLowerCase().split(/\s+/) : [];
+  let found = 0;
   for (const rubric of rubrics) {
-    const members = grouped.get(rubric.id);
+    let members = grouped.get(rubric.id);
+    if (searching) {
+      const name = rubric.name.toLowerCase();
+      const remaining = words.filter(word => !name.includes(word));
+      members = members.filter(task => {
+        const text = task.description.toLowerCase();
+        return remaining.every(word => text.includes(word));
+      });
+      if (!members.length && activeAdd?.rubricId !== rubric.id) continue;
+      found += members.length;
+    }
     const section = document.createElement('section');
     const header = document.createElement('div');
     const heading = document.createElement('h2');
@@ -573,9 +648,9 @@ function renderTasks() {
     toggle.className = 'rubric-toggle';
     const adding = activeAdd?.rubricId === rubric.id;
     const editing = activeEdit && tasks.get(activeEdit.taskId)?.rubricId === rubric.id;
-    const collapsed = rubric.collapsed && !adding;
+    const collapsed = rubric.collapsed && !adding && !searching;
     toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.disabled = adding || Boolean(editing);
+    toggle.disabled = searching || adding || Boolean(editing);
     rows.id = `rubric-tasks-${rubric.id}`;
     rows.className = 'rubric-tasks';
     rows.setAttribute('aria-label', rubric.name);
@@ -592,7 +667,7 @@ function renderTasks() {
     completed.setAttribute('aria-label', `${completedCount} voltooide taken`);
     toggle.setAttribute('aria-label', `${rubric.name}, ${openCount} openstaande taken, ${completedCount} voltooide taken`);
     toggle.addEventListener('click', async () => {
-      if (saving || adding || editing) return;
+      if (saving || searching || adding || editing) return;
       if (!await saveState((current) => ({
         ...current,
         rubrics: current.rubrics.map((item) =>
@@ -628,6 +703,9 @@ function renderTasks() {
     section.append(rows);
     list.append(section);
   }
+  const message = found === 0 ? '0 taken gevonden. Probeer een andere zoekopdracht.'
+    : found === 1 ? '1 taak gevonden.' : `${found} taken gevonden.`;
+  searchStatus.textContent = searching ? message : '';
 }
 
 function createTaskRow(task, previous, next, orderingDisabled) {
@@ -692,7 +770,8 @@ function createTaskRow(task, previous, next, orderingDisabled) {
     if (nextRow) {
       list.querySelector(`li[data-id="${nextRow.dataset.id}"] .task-remove`).focus();
     } else {
-      list.querySelector(`[data-rubric-id="${CSS.escape(task.rubricId)}"] .task-add:not(:disabled)`)?.focus();
+      const plus = list.querySelector(`[data-rubric-id="${CSS.escape(task.rubricId)}"] .task-add:not(:disabled)`);
+      (plus ?? (query.trim() ? searchField : null))?.focus();
     }
   });
   row.dataset.id = task.id;
@@ -978,18 +1057,21 @@ form.addEventListener('submit', async (event) => {
   if (!await saveState((current) => {
     while (current.tasks.has(id)) id++;
     current.tasks.set(id, { id, description: value, completed: false, rubricId });
-    current.rubrics = current.rubrics.map((rubric) =>
-      rubric.id === rubricId ? { ...rubric, collapsed: false } : rubric);
+    if (!query.trim()) expandRubric(current, rubricId);
     return current;
   })) return;
   nextTaskId = id + 1;
   description.value = '';
   finishTaskAdd();
+  if (query.trim() && !list.querySelector(`li[data-id="${id}"]`)) {
+    searchStatus.textContent += ' Taak opgeslagen, maar deze valt buiten de zoekresultaten.';
+  }
 });
 
 saving = true;
 list.setAttribute('aria-busy', 'true');
 loadTasks().then(() => {
+  searchField.value = '';
   loadTaskOrder();
   renderTasks();
   saving = false;
