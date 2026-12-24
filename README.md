@@ -33,3 +33,7 @@ Microsoft Edge:
 ```powershell
 node tests/browser.mjs
 ```
+
+## Licenties van derden
+
+Zie de [licentievermelding voor de meegeleverde OpenSpec-skills](THIRD_PARTY_NOTICES.md).
