@@ -49,7 +49,7 @@ input, button {
   font: inherit;
 }
 
-#description {
+#description, #task-search {
   flex: 1 1 12rem;
   min-width: 0;
   padding: .4rem .6rem;
@@ -72,9 +72,53 @@ button {
 
 .task-order {
   display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
   justify-items: start;
-  gap: .25rem;
+  gap: .25rem .75rem;
   margin-top: 1rem;
+}
+
+.task-order label, #task-order-error {
+  grid-column: 1 / -1;
+}
+
+#open-search, #search-panel button, #task-search {
+  min-height: 44px;
+  min-width: 44px;
+  box-sizing: border-box;
+}
+
+@media (max-width: 26rem) {
+  #task-search {
+    flex-basis: 100%;
+  }
+
+  #search-panel button {
+    flex: 1;
+  }
+}
+
+#open-search svg {
+  display: block;
+}
+
+#open-search:disabled, #search-panel button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+#search-panel {
+  margin-top: 1rem;
+}
+
+#search-status {
+  margin: .5rem 0 0;
+  font-weight: 600;
+}
+
+#open-search:focus-visible, #search-panel :focus-visible {
+  outline: 3px solid #254a71;
+  outline-offset: 2px;
 }
 
 #task-order {
