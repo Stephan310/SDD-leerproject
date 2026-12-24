@@ -1,0 +1,40 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: Vaste en lege rubrieken tonen
+De webapp SHALL buiten de gefilterde lijst altijd de vaste rubriek Niet ingedeeld tonen. Deze staat bij afwezigheid van een opgeslagen rubriekvolgorde bovenaan en kan worden verplaatst. De rubriek begint met een grijs kleuraccent dat de gebruiker kan wijzigen. De webapp SHALL hernoemen en verwijderen van deze rubriek verhinderen en buiten de gefilterde lijst lege rubrieken blijven tonen. Bij actief zoeken SHALL de lijst uitsluitend rubrieken met treffers tonen.
+
+#### Scenario: Vaste rubriek zonder taken
+- **GIVEN** er zijn geen taken en geen bewaarde rubriekvolgorde
+- **WHEN** de gebruiker de app opent en Rubrieken beheren bekijkt
+- **THEN** staat Niet ingedeeld bovenaan met standaard een grijs accent en biedt beheer voor die rubriek verplaatsen en kleur wijzigen, terwijl hernoemen en verwijderen niet beschikbaar zijn
+
+#### Scenario: Lege rubriek blijft in de dagelijkse weergave
+- **GIVEN** er is geen actieve zoekopdracht en de zelfgemaakte rubriek Werk bevat één taak
+- **WHEN** de gebruiker die taak verwijdert
+- **THEN** blijft de rubriek Werk zichtbaar met beide aantallen op nul
+
+#### Scenario: Ook de vaste rubriek kan tijdelijk verdwijnen
+- **GIVEN** Niet ingedeeld bevat ‘Lezen’, Werk bevat ‘Mailen’ en Mail is leeg
+- **WHEN** de gebruiker ‘mail’ zoekt
+- **THEN** verschijnt alleen Werk, ook al past de naam van de lege rubriek
+- **WHEN** de gebruiker wist
+- **THEN** verschijnen alle drie de rubrieken weer in hun bestaande volgorde
+
+### Requirement: Rubrieken onafhankelijk inklappen
+De webapp SHALL buiten actief zoeken elke rubriek onafhankelijk laten in- en uitklappen en de bewaarde toestand per rubriek herstellen na herladen en heropenen onder de geldende voorwaarden voor lokale opslag. Bij inklappen blijven de kop en beide aantallen zichtbaar. Bij actief zoeken SHALL de app rubrieken met treffers tijdelijk openen en na afloop hun oorspronkelijke stand herstellen.
+
+#### Scenario: Inklaptoestand blijft per rubriek bewaard
+- **GIVEN** Werk en Thuis zijn uitgeklapt en bevatten taken
+- **WHEN** de gebruiker Werk inklapt en de app herlaadt en vervolgens volledig sluit en heropent
+- **THEN** blijft Werk ingeklapt met zichtbare kop en aantallen, en blijft Thuis uitgeklapt
+- **WHEN** de gebruiker Werk weer uitklapt
+- **THEN** zijn de taken van Werk weer zichtbaar en blijft Thuis uitgeklapt
+
+#### Scenario: Meerdere zoektermen na elkaar
+- **GIVEN** Werk is ingeklapt met ‘Mailen’ en Thuis uitgeklapt met ‘Lezen’
+- **WHEN** de gebruiker achtereenvolgens ‘mail’, ‘lezen’ en ‘xyz’ zoekt
+- **THEN** ziet de gebruiker eerst Werk open, daarna alleen Thuis open en ten slotte geen rubriek
+- **WHEN** de gebruiker het zoeken beëindigt
+- **THEN** is Werk weer ingeklapt en Thuis uitgeklapt

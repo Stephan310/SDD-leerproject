@@ -1,0 +1,29 @@
+# Tasks
+
+## 1. Besluiten vóór uitvoering
+
+- [ ] 1.1 Verwerk na expliciet akkoord de vier antwoorden uit design.md in de delta’s en de verwachte testuitkomsten. Controleer dat elke keuze één toetsbare uitkomst heeft en dat openspec validate zoek-taken --strict slaagt.
+
+## 2. Zoeken en terugkoppeling
+
+- [ ] 2.1 Voeg in app/index.html en app/style.css de zoekbediening en status toe. Breid checkInterface in tests/browser.mjs uit voor 1366 pixels met toetsenbord en 320 pixels met aanraking. Controleer verborgen start, naam en focus, invoer zonder Enter, wissen en sluiten zonder horizontale overloop.
+- [ ] 2.2 Voeg in app/app.js het filter toe en maak in runBrowserSuite een aparte reeks voor zoekinvoer. Controleer de voorbeelden uit taakzoeken, de besloten veldcombinatie, witruimte, herhaalde woorden en letterlijke leestekens. Controleer na plakken en snel wissen de laatste telling en cursorpositie.
+- [ ] 2.3 Onderscheid nul treffers, een lege lijst en een leesfout. Breid de bestaande laadproeven met instrumentStorage uit. Controleer bij nul een bereikbare wisactie, na wissen op een lege lijst de plus en bij leesfouten uitsluitend de bestaande fout met geblokkeerde mutaties.
+
+## 3. Rubrieken en volgorde
+
+- [ ] 3.1 Filter de dagelijkse rubrieken en behoud de opgeslagen standen. Breid de proeven met rubricSummary uit voor wisselende zoekwoorden, een lege passende rubriek en Niet ingedeeld. Controleer de besloten koptellingen en na wissen de oorspronkelijke standen per rubriek.
+- [ ] 3.2 Blokkeer handmatig ordenen bij actief zoeken. Breid checkTaskOrdering en checkTaskOrderingInterface uit met starten vanuit Klaar, een afgebroken sleepactie, Tab en stapknoppen. Controleer dat geen positie wijzigt en na wissen beide manieren van ordenen weer werken na activering.
+- [ ] 3.3 Breid de volgordeproeven uit met de reeks Bel A, Lezen, Bel B uit taakzoeken. Controleer beide weergaven, afvinken, terugzetten en behoud van verborgen posities. Simuleer een schrijffout bij weergavekeuze en controleer dat selectie, resultaten en volgorde gelijk blijven.
+
+## 4. Wijzigingen en herstel
+
+- [ ] 4.1 Verbind bewerken, verwijderen en verplaatsen met de actuele resultaten. Voeg proeven toe met gelijke omschrijvingen, een verborgen doel met bestaande taken en de laatste treffer. Controleer identiteit, positie achteraan in het doel, focus, telling en behoud van de ingeklapte stand na herladen.
+- [ ] 4.2 Pas toevoegen en rubriekbeheer toe volgens de vastgelegde keuzes. Breid de bestaande formulierproeven uit met een niet-passende toevoeging, annuleren, hernoemen en verwijderen van een rubriek. Controleer conceptbehoud, taakindeling en de afgesproken resultaten bij terugkeer.
+- [ ] 4.3 Breid checkEditConflict uit met een gefilterde taak in twee tabbladen. Controleer bij een conflict beide teksten en na elke expliciete keuze de treffers voor de gekozen versie. Test met instrumentStorage ook geweigerde wijziging, verplaatsing en verwijdering. De fout blijft zichtbaar en de laatst opgeslagen lijst en telling blijven intact.
+- [ ] 4.4 Voeg een opslagproef toe met traceTaskStorage en controle van de lokale voorkeur. Verwacht bij uitsluitend zoeken geen schrijfactie of revisiewijziging. Controleer via herladen en restartBrowser dat een geslaagde statuswijziging blijft en zoektekst en tijdelijk openen verdwijnen. Breid checkMobileMigration en checkVersionRollback uit met zoeken na herstel en verifieer dezelfde taken, volgorde en statussen.
+
+## 5. Integratie op laptop en telefoon
+
+- [ ] 5.1 Draai de volledige suite met node tests/browser.mjs in de ondersteunde Edge-omgeving. Controleer dat de nieuwe zoekproeven en alle bestaande regressieproeven zonder actieve opdracht slagen.
+- [ ] 5.2 Voer beide mobiele scenario’s uit, inclusief een echte Samsung Galaxy A52s 5G in Chrome in staande stand. Leg schermbreedte en uitkomsten vast voor schermtoetsenbord, tikvlakken, scrollen, status, bewerken, verplaatsen, verwijderen en wissen. Controleer op de laptop ook met schermlezer dat telling en nulmelding hoorbaar zijn zonder focusverlies.
