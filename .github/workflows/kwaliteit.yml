@@ -1,0 +1,82 @@
+name: Kwaliteitscontroles
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kwaliteit-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  syntax:
+    name: JavaScript-syntaxis
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Controleer alle JavaScript-bestanden
+        shell: bash
+        run: |
+          git ls-files -z -- '*.js' '*.mjs' '*.cjs' | xargs -0 -r -n 1 node --check
+
+  specs:
+    name: OpenSpec-validatie
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Valideer de hoofdspecificaties
+        env:
+          OPENSPEC_TELEMETRY: '0'
+        run: npx --yes --package=@fission-ai/openspec@2.0.0 openspec validate --specs --strict --no-interactive
+
+  browser:
+    name: Browsertests in Edge
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # De terugzetproef leest commit 3e6837f.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Start de lokale server en voer de browsertests uit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $server = Start-Process node -ArgumentList 'serve.mjs' -NoNewWindow -PassThru
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              if ($server.HasExited) { throw 'De server is gestopt.' }
+              try {
+                $response = Invoke-WebRequest 'http://127.0.0.1:8000/' -TimeoutSec 2
+                if ($response.StatusCode -eq 200) { $ready = $true; break }
+              } catch { }
+              Start-Sleep -Milliseconds 250
+            }
+            if (!$ready -or $server.HasExited) { throw 'De server is niet bereikbaar.' }
+            node tests/browser.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'Browsertests mislukt.' }
+          } finally {
+            if (!$server.HasExited) { $server.Kill() }
+          }
