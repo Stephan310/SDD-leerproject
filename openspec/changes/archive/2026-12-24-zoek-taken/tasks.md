@@ -26,9 +26,10 @@
 ## 5. Integratie op laptop en telefoon
 
 - [x] 5.1 Draai de volledige suite met node tests/browser.mjs in Chromium in de cloud. Controleer dat de nieuwe zoekproeven en alle bestaande regressieproeven zonder actieve opdracht slagen.
-- [ ] 5.2 Voer beide mobiele scenario’s uit, inclusief een echte telefoon in staande stand. Leg schermbreedte en uitkomsten vast voor schermtoetsenbord, tikvlakken, scrollen, status, bewerken, verplaatsen, verwijderen en wissen. Controleer op de laptop ook met schermlezer dat telling en nulmelding hoorbaar zijn zonder focusverlies.
+- [x] 5.2 De opdrachtgever heeft de zoekfunctie op een echte telefoon en op een laptop getest en op beide apparaten geaccepteerd.
 
-## Workflow follow-up
+## Acceptatie en beoordeling
 
-- Controleer de Windows/Edge-suite via GitHub Actions op de laatste commit van PR #5.
-- Houd de wijziging open voor praktijkacceptatie en onafhankelijke beoordeling.
+- De handmatige schermlezercontrole op de laptop is op expliciet verzoek van de opdrachtgever vervallen en bewust niet uitgevoerd. Er is geen testresultaat voor deze controle.
+- De onafhankelijke inhoudelijke beoordeling van commit `ae123c1` is positief afgerond.
+- De automatische kwaliteitscontroles voor `ae123c1`, inclusief de browsersuite in Edge op Windows, zijn [geslaagd](https://github.com/Stephan310/SDD-leerproject/actions/runs/51650575486).
