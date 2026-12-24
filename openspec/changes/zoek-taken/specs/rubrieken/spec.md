@@ -38,3 +38,28 @@ De webapp SHALL buiten actief zoeken elke rubriek onafhankelijk laten in- en uit
 - **THEN** ziet de gebruiker eerst Werk open, daarna alleen Thuis open en ten slotte geen rubriek
 - **WHEN** de gebruiker het zoeken beëindigt
 - **THEN** is Werk weer ingeklapt en Thuis uitgeklapt
+
+### Requirement: Kleuraccent en afzonderlijke taakaantallen
+Elke rubriekkop SHALL een subtiel verticaal kleuraccent tonen. Achter de naam staan altijd een open aantal met ○ in donkere vette tekst en een voltooid aantal met ✓ in grijze tekst. Beide aantallen blijven zichtbaar in lege en ingeklapte rubrieken en worden direct bijgewerkt bij toevoegen, verwijderen, statuswissels, verplaatsen en terugplaatsen na het verwijderen van een rubriek. Tijdens zoeken SHALL beide aantallen alleen treffers tellen.
+
+#### Scenario: Aantallen vóór en na taakhandelingen
+- **GIVEN** Werk bevat één open en één voltooide taak en Thuis is leeg
+- **WHEN** de gebruiker Thuis inklapt, vervolgens een open taak vanuit Werk naar Thuis verplaatst, de resterende taak in Werk terugzet naar open, daar een taak toevoegt en een open taak verwijdert
+- **THEN** toont Werk achtereenvolgens ○ 0 / ✓ 1, ○ 1 / ✓ 0, ○ 2 / ✓ 0 en ○ 1 / ✓ 0, en toont Thuis vanaf de verplaatsing ○ 1 / ✓ 0
+
+#### Scenario: Tellingen per status
+- **GIVEN** Werk bevat twee open taken en één voltooide taak ‘Mail’
+- **WHEN** alleen ‘Mail’ past
+- **THEN** toont Werk ○ 0 / ✓ 1 en na wissen ○ 2 / ✓ 1
+
+## ADDED Requirements
+
+### Requirement: Beheer buiten het filter houden
+Rubrieken beheren SHALL alle rubrieken tonen en bij terugkeer de bewaarde zoekopdracht toepassen op de actuele lijst.
+
+#### Scenario: Hernoemen en verwijderen
+- **GIVEN** ‘werk’ vindt ‘Bellen’ en ‘Werkplan’ in Werk
+- **WHEN** de gebruiker in beheer ook alle verborgen rubrieken ziet, Werk hernoemt naar Kantoor en terugkeert
+- **THEN** blijft alleen ‘Werkplan’ zichtbaar voor ‘werk’
+- **WHEN** de gebruiker Kantoor via beheer bevestigd verwijdert en terugkeert
+- **THEN** verschijnt ‘Werkplan’ in Niet ingedeeld en blijft ‘Bellen’ verborgen

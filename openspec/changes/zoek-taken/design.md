@@ -8,7 +8,7 @@ De huidige opslagpaden voor toevoegen en verplaatsen zetten de doelrubriek expli
 
 ## Goals / Non-Goals
 
-De zoekweergave moet steeds uit de actuele volledige lijst afleidbaar zijn. Er komt geen zoekindex op schijf, netwerkverzoek, wijziging van het gegevensformaat of nieuwe bibliotheek. De volgende ontwerpkeuzes zijn voorstellen voor de latere uitvoering.
+De zoekweergave moet steeds uit de actuele volledige lijst afleidbaar zijn. Er komt geen zoekindex op schijf, netwerkverzoek, wijziging van het gegevensformaat of nieuwe bibliotheek.
 
 ## Decisions
 
@@ -38,13 +38,9 @@ Gebruik bij bewerken alle rubrieken als bestemming en bij opslaan de volledige a
 
 Er is geen conversie nodig. Controleer bestaande en eerder gemigreerde lijsten met beide weergaven. Bij terugkeer naar de vorige versie blijven gewone mutaties via hetzelfde opslagformaat leesbaar.
 
-## Open Questions
+## Goedgekeurde besluiten
 
-De onderstaande uitkomsten zijn **voorstellen ter beoordeling**, geen vastgestelde eisen. Bevestig of wijzig ze vóór implementatie en verwerk de keuze in de betreffende scenario’s.
-
-| Beslispunt | Voorgestelde keuze en acceptatieproef |
-| --- | --- |
-| Mogen woorden over beide velden verdeeld zijn? | Ja. Bij ‘werk melk’ past ‘Melk halen’ in Werk en dezelfde taak in Thuis valt af. Bij de strengere variant moeten alle woorden binnen één veld staan. |
-| Wat tellen de rubriekkoppen? | Behoud de volledige aantallen met een label dat dit verduidelijkt. Bij twee open taken en één voltooide met alleen de voltooide als treffer blijft de kop 2 open en 1 voltooid, de zoekstatus meldt 1. De andere optie is 0 en 1 in de kop. |
-| Hoe werken toevoegen en open formulieren tijdens zoeken? | Bied de plus bij zichtbare rubrieken. Bij ‘mel’ voegt de gebruiker ‘Brood’ toe naast ‘Melk’. De telling blijft 1, een melding bevestigt toevoegen en na wissen staan beide taken er. Blokkeer wijzigen en wissen van de zoektekst tijdens elk open formulier tot afronden of annuleren, zodat een concept nooit verdwijnt. Alternatief is zoeken eerst beëindigen voor toevoegen en een aparte bevestiging bij filterwijziging met concept. |
-| Blijft de opdracht actief bij rubriekbeheer? | Toon in beheer alle rubrieken en bewaar de opdracht tot terugkeer. Bij ‘werk’ verdwijnt na hernoemen van Werk naar Kantoor de taak ‘Bellen’ uit de resultaten. Na bevestigde verwijdering van Werk wordt ‘Werkplan’ gevonden in Niet ingedeeld. Een nieuw aangemaakte lege rubriek verschijnt pas na wissen in de lijst. Alternatief is de opdracht bij openen van beheer wissen. |
+- Eén taak mag woorden in haar omschrijving en andere woorden in haar rubrieknaam bevatten. Bereken beide koptellingen uitsluitend over de treffers. Zonder filter telt de volledige rubriek weer mee.
+- Geef het veld direct binnen de activering van het vergrootglas focus, zodat de mobiele browser het schermtoetsenbord kan openen. Toets dit op een echte telefoon zonder beperking tot een model.
+- Laat toevoegen in zichtbare rubrieken toe. Bevestig na geslaagde opslag van een niet-passende taak dat deze buiten de zoekresultaten valt. Vergrendel de zoekbediening bij een open taak- of rubriekformulier tot opslaan of annuleren, ook bij fouten en conflicten.
+- Toon in beheer alle rubrieken. Houd de opdracht in het geheugen en bereken bij terugkeer de resultaten opnieuw met de actuele namen en indeling.

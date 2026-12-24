@@ -7,16 +7,16 @@ Laat gebruikers taken terugvinden en direct behandelen zonder de indeling van hu
 ## ADDED Requirements
 
 ### Requirement: Zoeken openen en wissen
-De webapp SHALL het zoekveld standaard verbergen, via een toegankelijk benoemd vergrootglas openen en bij elke invoer direct filteren. De gebruiker kan de zoekopdracht duidelijk wissen en het zoeken beëindigen.
+De webapp SHALL het zoekveld standaard verbergen, via een toegankelijk benoemd vergrootglas openen en direct focussen en bij elke invoer direct filteren. De gebruiker kan de zoekopdracht duidelijk wissen en het zoeken beëindigen.
 
 #### Scenario: Zoeken zonder muis op de laptop
 - **WHEN** de gebruiker met Tab en Enter het vergrootglas activeert en ‘mel’ typt
 - **THEN** krijgt het gelabelde veld zichtbare focus en verschijnen treffers zonder bevestiging of focusverlies
 - **WHEN** de gebruiker met het toetsenbord Wissen kiest
-- **THEN** keert de ongefilterde lijst terug en verdwijnt de resultaatmelding
+- **THEN** blijft het veld open en leeg, keert de ongefilterde lijst terug en verdwijnt de resultaatmelding
 
 ### Requirement: Taken op alle woorden vinden
-De webapp SHALL per open of voltooide taak de omschrijving en rubrieknaam doorzoeken. Elk zoekwoord moet hoofdletterongevoelig als deeltekst voorkomen, in willekeurige volgorde. De app telt elke gevonden taak eenmaal en meldt het totaal zichtbaar en voor hulptechnologie, met een duidelijke melding bij nul.
+De webapp SHALL per open of voltooide taak de omschrijving en rubrieknaam doorzoeken. Elk zoekwoord moet hoofdletterongevoelig als deeltekst voorkomen, in willekeurige volgorde en eventueel verdeeld over beide velden. De app telt elke gevonden taak eenmaal en meldt het totaal zichtbaar en voor hulptechnologie, met een duidelijke melding bij nul.
 
 #### Scenario: Omgekeerde volgorde en gelijke omschrijvingen
 - **GIVEN** Werk bevat ‘Melk kopen’ open en voltooid, en ‘Melk halen’ open
@@ -55,10 +55,31 @@ De webapp SHALL binnen de resultaten afvinken, terugzetten, bewerken, verwijdere
 De webapp SHALL zoeken en alle resultaatacties met aanraking in de bestaande visuele stijl aanbieden, zonder horizontaal scrollen of afgedekte bediening.
 
 #### Scenario: Schermtoetsenbord en lange tekst
-- **GIVEN** Chrome op een Samsung Galaxy A52s 5G in staande stand met een lange rubrieknaam en taakomschrijving
+- **GIVEN** een mobiele browser op een echte telefoon in staande stand met een lange rubrieknaam en taakomschrijving
 - **WHEN** de gebruiker het vergrootglas aantikt, een lang woord typt, verticaal scrolt en wist
-- **THEN** blijven zoekveld, telling en wissen bereikbaar, loopt de tekst binnen het scherm en keert de oorspronkelijke lijst terug
+- **THEN** krijgt het veld direct focus, opent het schermtoetsenbord voor zover de browser dit ondersteunt, blijven zoekveld, telling en wissen bereikbaar, loopt de tekst binnen het scherm en keert de oorspronkelijke lijst terug
 
 #### Scenario: Werken op 320 CSS-pixels
 - **WHEN** de gebruiker met aanraking een gevonden taak afvinkt, terugzet, via het potlood naar een andere rubriek verplaatst met behoud van het zoekwoord in de omschrijving en vervolgens verwijdert
 - **THEN** volgt de status elke tik, verschijnt de taak eenmaal in het doel en daalt de telling pas bij verwijderen met één, zonder onbedoelde sleepactie
+
+#### Scenario: Zoeken over twee velden en sluiten
+- **GIVEN** Werk en Thuis bevatten elk ‘Melk halen’
+- **WHEN** de gebruiker ‘werk melk’ invoert
+- **THEN** verschijnt uitsluitend de taak uit Werk met totaal 1
+- **WHEN** de gebruiker Sluiten kiest
+- **THEN** verdwijnt het veld, krijgt het vergrootglas focus en keren beide taken in hun oorspronkelijke rubrieken terug
+
+### Requirement: Toevoegen en concepten beschermen
+De webapp SHALL toevoegen in zichtbare rubrieken toestaan en bij een opgeslagen toevoeging buiten de resultaten dit expliciet melden. Tijdens elk open taak- of rubriekformulier SHALL wijzigen, wissen en sluiten van de zoekopdracht geblokkeerd zijn tot afronden of annuleren.
+
+#### Scenario: Toevoegen met filter
+- **GIVEN** ‘mel’ vindt alleen ‘Melk’ in Werk
+- **WHEN** de gebruiker via de plus ‘Brood’ toevoegt
+- **THEN** bevestigt de app dat de taak opgeslagen is en buiten de zoekresultaten valt, met nog één treffer
+- **WHEN** de gebruiker ‘Meloen’ toevoegt
+- **THEN** zijn er twee treffers en na wissen staan alle drie taken in Werk
+
+#### Scenario: Concept en fout behouden
+- **WHEN** de gebruiker tijdens toevoegen, bewerken of rubriek aanmaken met concepttekst het filter probeert te wijzigen, wissen of sluiten, ook na een schrijffout
+- **THEN** blijven concept, eventuele fout en zoektekst intact en is zoeken pas na annuleren of geslaagd opslaan weer bedienbaar

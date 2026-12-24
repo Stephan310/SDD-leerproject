@@ -25,4 +25,4 @@ Bij een lange takenlijst moet de gebruiker rubrieken openen en afzonderlijk door
 
 ## Impact
 
-Dit voorstel bevat uitsluitend OpenSpec-documenten. Een latere uitvoering raakt app/index.html, app/app.js, app/style.css en tests/browser.mjs. De opslagstructuur, migratie, externe afhankelijkheden en GitHub Actions blijven ongewijzigd. De beslispunten in design.md vragen nog inhoudelijk akkoord.
+De uitvoering raakt app/index.html, app/app.js, app/style.css en tests/browser.mjs. De opslagstructuur, migratie, externe afhankelijkheden en GitHub Actions blijven ongewijzigd. De besluiten in design.md zijn goedgekeurd.
