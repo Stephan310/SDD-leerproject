@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, realpath, rm, unlink } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, realpath, rm, unlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -2002,6 +2002,7 @@ async function runBrowserSuite() {
   await checkInterface(1366, false);
   await checkInterface(320, true);
   await checkMobileMigration();
+  await checkBackups();
   await checkVersionRollback();
 }
 
@@ -2625,14 +2626,308 @@ async function checkMobileMigration() {
   console.log('OK Volledige aanraakroute op 320 CSS-pixels met oude taken, lange tekst en Edge-herstart');
 }
 
+async function checkBackups() {
+  const base = { id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false };
+  const empty = { formatVersion: 1, order: 'insertion', rubrics: [base], tasks: [] };
+  const work = { id: 'werk', name: 'Werk', color: 'blue', collapsed: true };
+  const task = { id: 8, description: 'Café 🧭', completed: true, rubricId: 'werk' };
+  const source = {
+    formatVersion: 1, order: 'open-first',
+    rubrics: [work, base, { ...work, id: 'vrij', name: 'Vrij' }],
+    tasks: [task, { ...task, id: 2, completed: false },
+      { ...task, id: 3, rubricId: base.id, description: '<img src=x onerror="window.unsafe=true">' }],
+  };
+  const state = { version: 2, revision: 12, initialOrder: 'insertion', tasks: source.tasks, rubrics: source.rubrics };
+  const read = () => evaluate(`(${fixtureState})()`);
+  const actions = `(${browserActions})(document, ${waitForStorage})`;
+  const wait = async (condition) => {
+    for (let i = 0; i < 100; i++) {
+      if (await evaluate(condition)) return;
+      await delay(50);
+    }
+    throw new Error(condition);
+  };
+  const open = () => evaluate('backupButton.click()');
+  const cancel = async () => {
+    await evaluate('cancelBackup.click()');
+    await wait('!backupDialog.open && document.activeElement === backupButton');
+  };
+  const select = async data => {
+    await open();
+    await evaluate(`(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([${JSON.stringify(JSON.stringify(data))}], 'voorbeeld.json'));
+      backupFile.files = transfer.files;
+      backupFile.dispatchEvent(new Event('change'));
+    })()`);
+    await wait('!backupActions.inert');
+    assert.equal(await evaluate('!backupReview.hidden && document.activeElement === cancelBackup'), true);
+  };
+  const confirm = async () => {
+    await evaluate('confirmRestore.click(); confirmRestore.click()');
+    await wait('!restoring');
+  };
+  const download = async id => {
+    const folder = await mkdtemp(join(profile, 'backup-'));
+    await browserCommand('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: folder }, browserSocket);
+    await evaluate(`document.getElementById('${id}').click()`);
+    for (let i = 0; i < 100; i++) {
+      const name = (await readdir(folder)).find(file => /^takenlijst-\d{4}-\d\d-\d\d-\d{4}\.json$/.test(file));
+      if (name) return JSON.parse(await readFile(join(folder, name), 'utf8'));
+      await delay(50);
+    }
+    throw new Error('Geen JSON-download gevonden');
+  };
+
+  await browserCommand('Emulation.setDeviceMetricsOverride', { width: 320, height: 720, mobile: true, deviceScaleFactor: 1 });
+  // Oude bronnen blijven leesbaar zonder migratie of wijziging bij openen.
+  await browserCommand('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Amsterdam' });
+  assert.equal(await evaluate("backupName(new Date('2027-04-02T22:05:00Z'))"), 'takenlijst-2027-04-03-0005.json');
+  await browserCommand('Emulation.setTimezoneOverride', { timezoneId: '' });
+  for (const legacy of ['none', 'v1', 'v2']) {
+    await evaluate(`(async () => {
+      await (${fixtureState})('clear');
+      for (const key of ${JSON.stringify([storageKey, legacyOrderKey, stateKey, taskOrderKey])}) localStorage.removeItem(key);
+      if ('${legacy}' === 'v1') {
+        localStorage.setItem('${storageKey}', '[{"id":7,"description":"Oud","completed":false}]');
+        localStorage.setItem('${legacyOrderKey}', 'open-first');
+      }
+      if ('${legacy}' === 'v2') localStorage.setItem('${stateKey}', JSON.stringify(${JSON.stringify(state)}));
+    })()`);
+    await reloadTab(socket);
+    const before = await evaluate('backupSnapshot()');
+    assert.equal(before.order, legacy === 'v1' ? 'open-first' : 'insertion');
+    assert.equal(before.tasks.length, { none: 0, v1: 1, v2: 3 }[legacy]);
+    assert.equal(await read(), null);
+    const onlyRubrics = { ...empty, rubrics: [base, work] };
+    await select(onlyRubrics);
+    if (legacy === 'v1') {
+      await evaluate(`localStorage.setItem('${storageKey}', '[]')`);
+      await confirm();
+      assert.match(await evaluate('backupMessage.textContent'), /gewijzigd/);
+      assert.equal(await read(), null);
+      await reloadTab(socket);
+      await select(onlyRubrics);
+    }
+    await confirm();
+    await reloadTab(socket);
+    assert.deepEqual(await evaluate('backupSnapshot()'), onlyRubrics);
+  }
+  // Onderbreek de pagina vanuit de put-callback. Commit of abort kan winnen.
+  const prior = await read();
+  await select(source);
+  const started = await evaluate('performance.timeOrigin');
+  await evaluate(`(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = put.apply(this, args);
+      request.onsuccess = () => location.reload();
+      return request;
+    };
+    confirmRestore.click();
+  })()`);
+  await wait(`performance.timeOrigin !== ${started} && document.readyState === 'complete' && typeof saving !== 'undefined' && !saving`);
+  const after = await read();
+  assert.deepEqual(after, after.revision === prior.revision ? prior : {
+    version: 3, revision: prior.revision + 1, initialOrder: source.order, rubrics: source.rubrics, tasks: source.tasks,
+  });
+  await select(empty);
+  await confirm();
+  await reloadTab(socket);
+  await select(source);
+  await evaluate(`(() => {
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = () => { throw new Error('test'); };
+    try { document.querySelector('#backup-copy').click(); } finally { HTMLAnchorElement.prototype.click = click; }
+  })()`);
+  assert.match(await evaluate('backupMessage.textContent'), /mislukt/);
+  assert.deepEqual((await read()).tasks, []);
+  // Test de herlaadroute bij een renderfout na complete.
+  const origin = await evaluate('performance.timeOrigin');
+  await evaluate("renderTasks = () => { throw new Error('test'); }; confirmRestore.click()");
+  await wait(`performance.timeOrigin !== ${origin} && document.readyState === 'complete' && typeof saving !== 'undefined' && !saving`);
+  assert.deepEqual(await evaluate('backupSnapshot()'), source);
+  console.log('OK Historische bronnen, lokale datum, downloadfout en herladen na renderfout');
+  await evaluate(`localStorage.setItem('${taskOrderKey}', 'open-first'); (${fixtureState})('write', ${JSON.stringify(state)})`);
+  await reloadTab(socket);
+  assert.deepEqual(await read(), state);
+  assert.equal(await evaluate("backupName(new Date(2027,3,3,0,5))"), 'takenlijst-2027-04-03-0005.json');
+  await evaluate(`${actions}.search('afwezig'); backupButton.focus()`);
+  const key = async (key, windowsVirtualKeyCode) => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await browserCommand('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode, text: key === 'Enter' && type === 'keyDown' ? '\r' : undefined });
+    }
+  };
+  await key('Enter', 13);
+  assert.equal(await evaluate('backupDialog.open && backupDialog.scrollWidth <= backupDialog.clientWidth'), true);
+  await key('Escape', 27);
+  await wait('!backupDialog.open && document.activeElement === backupButton');
+  await open();
+  const exported = await download('export-list');
+  assert.deepEqual(exported, source);
+  assert.equal(await evaluate('searchField.value'), 'afwezig');
+  await cancel();
+  await select(empty);
+  assert.equal(await evaluate("document.querySelector('#backup-counts').textContent"), 'Nu: 3 taken, 3 rubrieken\nBestand: 0 taken, 1 rubriek');
+  const safety = await download('backup-copy');
+  assert.deepEqual(safety, source);
+  await cancel();
+  assert.deepEqual(await read(), state);
+
+  await open();
+  const bad = ['{', 'null', '{"formatVersion":1,"formatVersion":1}', JSON.stringify(empty).replace('{', '{"__proto__":{},'),
+    JSON.stringify(empty).replace('{', '{"ord\\u0065r":"insertion",'), JSON.stringify(source).replace('"id":8', '"id":8.00000000000000001'),
+    ...[{}, { ...empty, formatVersion: 2 }, { ...empty, formatVersion: '1' }, { ...empty, rubrics: [] },
+      { ...empty, order: 'anders' }, { ...empty, rubrics: [base, work, work] },
+      { ...empty, rubrics: [base, { ...work, name: ' niet ingedeeld ' }] },
+      { ...empty, rubrics: [{ ...base, color: 'url(x)' }] }, { ...empty, tasks: [task] },
+      { ...source, tasks: [task, task] }, { ...source, tasks: [{ ...task, completed: 0 }] },
+      { ...source, tasks: [{ ...task, description: '  ' }] }].map(value => JSON.stringify(value))];
+  assert.equal(await evaluate(`(async () => {
+    for (const raw of [...${JSON.stringify(bad)}, new Uint8Array([255]), '['.repeat(10000)]) {
+      await prepareBackup(new File([raw], 'fout.json'));
+      if (!backupReview.hidden || !backupMessage.textContent) return false;
+    }
+    return true;
+  })()`), true);
+  assert.deepEqual(await read(), state);
+
+  // Controleer echte UTF-8 bytes aan beide kanten zonder drie grote downloads.
+  for (const offset of [-1, 0, 1]) {
+    const result = await evaluate(`(async () => {
+      const input = ${JSON.stringify(source)};
+      const target = 10485760 + (${offset});
+      input.tasks[0].description += 'x'.repeat(target - new Blob([JSON.stringify(input)]).size);
+      const file = new File([JSON.stringify(input)], 'groot.json');
+      let accepted = false;
+      try { await decodeBackup(file); accepted = true; } catch {}
+      const click = HTMLAnchorElement.prototype.click;
+      let clicked = false;
+      HTMLAnchorElement.prototype.click = () => { clicked = true; };
+      try { downloadBackup(input); } finally { HTMLAnchorElement.prototype.click = click; }
+      return [file.size, accepted, clicked, backupMessage.textContent.includes('te groot')];
+    })()`);
+    assert.deepEqual(result, [10485760 + offset, offset <= 0, offset <= 0, offset > 0]);
+  }
+  await cancel();
+  console.log('OK Bestandsvalidatie, bytegrenzen, toetsenbord, 320 px en volledige download bij zoeken');
+
+  for (const failure of ['QuotaExceededError', 'NotAllowedError', 'abort']) {
+    await select(empty);
+    await evaluate(`window.realPut = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...args) {
+        if ('${failure}' !== 'abort') throw new DOMException('test', '${failure}');
+        const request = realPut.apply(this, args);
+        request.onsuccess = () => this.transaction.abort();
+        return request;
+      }`);
+    await confirm();
+    await evaluate('IDBObjectStore.prototype.put = realPut');
+    assert.match(await evaluate('backupMessage.textContent'), /mislukt/);
+    await cancel();
+    await reloadTab(socket);
+    assert.deepEqual(await read(), state);
+    assert.equal(await evaluate('taskOrder.value'), source.order);
+  }
+
+  const edit = `document.querySelector('.task-edit').click();
+    const field = document.querySelector('.task-editor input');
+    field.value = 'Gewijzigd';
+    field.dispatchEvent(new Event('input'));
+    document.querySelector('.task-editor button[type=submit]').click();`;
+  await withSecondTab(async ([, other]) => {
+    await reloadTab(other);
+    await select(empty);
+    await evaluate(`${actions}.chooseOrder('insertion')`, other);
+    await confirm();
+    assert.match(await evaluate('backupMessage.textContent'), /gewijzigd/);
+    assert.deepEqual(await read(), state);
+    await reloadTab(socket);
+    await select(empty);
+    await evaluate(`(async () => { ${edit} await (${waitForStorage})(); })()`, other);
+    const changed = await read();
+    assert.equal(changed.revision, 13);
+    await confirm();
+    assert.match(await evaluate('backupMessage.textContent'), /gewijzigd/);
+    assert.deepEqual(await read(), changed);
+    await reloadTab(socket);
+    await select(empty);
+    await confirm();
+    await evaluate(`${actions}.add('Verouderd')`, other);
+    assert.equal(await evaluate('storageError.hidden', other), false);
+  });
+  await reloadTab(socket);
+  assert.deepEqual(await read(), { version: 3, revision: 14, initialOrder: 'insertion', rubrics: [base], tasks: [] });
+  await evaluate(`${actions}.add('Tijdelijk')`);
+  await select(exported);
+  const temporary = await download('backup-copy');
+  assert.deepEqual(temporary, await evaluate('backupSnapshot()'));
+  await confirm();
+  await reloadTab(socket);
+  assert.equal(await evaluate("!window.unsafe && !list.querySelector('img') && list.textContent.includes('<img')"), true);
+  await open();
+  assert.deepEqual(await download('export-list'), source);
+  await cancel();
+  await evaluate(`${actions}.chooseOrder('insertion')`);
+  await reloadTab(socket);
+  assert.equal(await evaluate('taskOrder.value'), 'insertion');
+  await select(temporary);
+  await confirm();
+  await reloadTab(socket);
+  assert.deepEqual(await evaluate('backupSnapshot()'), temporary);
+  await select(safety);
+  await confirm();
+  await reloadTab(socket);
+  assert.deepEqual(await evaluate('backupSnapshot()'), source);
+  await evaluate(`${actions}.chooseOrder('insertion')`);
+  await evaluate(`${actions}.search('afwezig')`);
+  await open();
+  assert.deepEqual(await download('export-list'), { ...source, order: 'insertion' });
+  await cancel();
+  await reloadTab(socket);
+  await evaluate(`${actions}.chooseOrder('open-first')`);
+  // Werk door met het v3-record na het terugzetten.
+  const act = code => evaluate(`(async () => { ${code}; await (${waitForStorage})(); })()`);
+  await act("document.querySelector('.rubric-toggle').click()");
+  await act(edit);
+  await evaluate(`${actions}.chooseOrder('insertion')`);
+  await act("toggleTaskOrdering.click(); document.querySelector('.task-step[data-direction=down]').click()");
+  await act('toggleTaskOrdering.click()');
+  await evaluate(`${actions}.toggle(0)`);
+  await evaluate(`${actions}.search('Gewijzigd')`);
+  assert.equal(await evaluate('list.querySelectorAll("li").length'), 1);
+  await evaluate('closeSearch.click()');
+  await evaluate(`${actions}.add('Weg')`);
+  await evaluate(`${actions}.remove(3)`);
+  await act("addRubric.click(); rubricName.value = 'Extra'; rubricForm.requestSubmit()");
+  await reloadTab(socket);
+  const updated = await read();
+  assert.equal(updated.version, 3);
+  assert.equal(updated.rubrics[0].collapsed, false);
+  assert.ok(updated.rubrics.some(item => item.name === 'Extra'));
+  assert.equal(updated.tasks.find(item => item.id === 2).description, 'Gewijzigd');
+  assert.equal(updated.tasks[0].id, 2);
+  assert.equal(updated.tasks[0].completed, true);
+  assert.equal(updated.tasks.length, 3);
+  await select(empty);
+  await evaluate("IDBObjectStore.prototype.put = () => { throw new DOMException('test', 'QuotaExceededError'); }");
+  await confirm();
+  assert.deepEqual(await read(), updated);
+  await reloadTab(socket);
+  console.log('OK V3 na herstel met taak- en rubriekbeheer, volgorde, zoeken en opslagfout');
+  console.log('OK Opslagfouten, abort na put, tabbladconflicten, leeg herstel en export-import-export');
+}
+
 async function checkVersionRollback() {
   const previousCommit = '3e6837f';
   const assets = [['/', 'index.html', 'text/html'], ['/app.js', 'app.js', 'text/javascript'], ['/style.css', 'style.css', 'text/css']];
   const root = new URL('../', import.meta.url);
-  const versions = await Promise.all(['previous', 'rubrics'].map(async (version) =>
+  const versions = await Promise.all(['previous', 'rubrics', 'beforeBackup'].map(async (version) =>
     new Map(await Promise.all(assets.map(async ([path, file, contentType]) => [path, {
       contentType,
-      body: version === 'previous'
+      body: version === 'beforeBackup'
+        ? execFileSync('git', ['show', `9cf3421:app/${file}`], { cwd: root })
+        : version === 'previous'
         ? execFileSync('git', ['show', `${previousCommit}:app/${file}`], { cwd: root })
         : await readFile(new URL(`app/${file}`, root)),
     }])))));
@@ -2656,7 +2951,7 @@ async function checkVersionRollback() {
       for (let attempt = 0; attempt < 50; attempt++) {
         if (await evaluate(`location.href === ${JSON.stringify(testUrl)} &&
           performance.timeOrigin !== ${previousLoad} && document.readyState === 'complete' &&
-          Boolean(document.querySelector('#manage-rubrics')) === ${index === 1} &&
+          Boolean(document.querySelector('#manage-rubrics')) === ${index !== 0} &&
           !document.querySelector('[aria-busy=true]')`)) return;
         await delay(100);
       }
@@ -2706,6 +3001,27 @@ async function checkVersionRollback() {
     await evaluate("document.querySelector('#close-search').click()");
     assert.deepEqual(await evaluate(`(${rubricSummary})(document)`), current);
     assert.equal(await raw(), changed);
+    await evaluate(`(async () => {
+      backupButton.click();
+      const snapshot = await backupSnapshot();
+      snapshot.order = 'open-first';
+      await prepareBackup(new File([JSON.stringify(snapshot)], 'test.json'));
+      confirmRestore.click();
+    })()`);
+    const restored = await evaluate(`(${fixtureState})()`);
+    assert.equal(restored.version, 3);
+    await openVersion(2);
+    assert.equal(await evaluate('loadFailed && addButton.disabled && taskOrder.disabled'), true);
+    await evaluate("form.requestSubmit()");
+    assert.deepEqual(await evaluate(`(${fixtureState})()`), restored);
+    await openVersion(1);
+    assert.equal(await evaluate('taskOrder.value'), 'open-first');
+    assert.deepEqual(await evaluate(`(${fixtureState})()`), restored);
+    assert.deepEqual(await evaluate(`(${rubricSummary})(document)`), current);
+    await evaluate(`(${browserActions})(document, ${waitForStorage}).add('Na herstel')`);
+    await openVersion(1);
+    assert.equal((await evaluate(`(${fixtureState})()`)).tasks.at(-1).description, 'Na herstel');
+    console.log('OK Softwareherstel v3 via 9cf3421, inclusief schrijfblokkade, voorkeur en nieuwe taak');
     console.log(`OK Versiewissel met ${previousCommit} op één testadres: oude opslag intact, eigen taak en indeling hersteld`);
   } finally {
     server.closeAllConnections();

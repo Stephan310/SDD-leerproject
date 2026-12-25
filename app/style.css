@@ -492,3 +492,23 @@ button {
   height: 3px;
   border-radius: 2px 2px 0 0;
 }
+
+#backup-dialog {
+  box-sizing: border-box;
+  width: min(26rem, 94vw);
+  border: 1px solid #64748b;
+  border-radius: .75rem;
+  padding: 1rem;
+  line-height: 1.5;
+}
+#backup-dialog::backdrop { background: rgb(15 23 42 / 45%); }
+#backup-title { margin: 0; }
+#backup-dialog button {
+  width: 100%;
+  min-height: 44px;
+  margin-top: .5rem;
+  white-space: normal;
+}
+#backup-counts { white-space: pre-line; }
+#confirm-restore { background: #972020; color: white; }
+#backup-status:empty, #backup-message:empty { display: none; }

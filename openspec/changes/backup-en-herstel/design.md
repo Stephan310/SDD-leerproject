@@ -14,7 +14,7 @@ Eén volledige toestand na heropenen, ook bij onderbreking. Beperk de opslagaanp
 
 ### Bestand en invoer
 
-Gebruik uitsluitend de velden uit de v1-specificatie. Bouw nieuwe objecten via een expliciete veldselectie. Lees lokaal met strikte UTF-8-decodering. Controleer vóór objectconstructie met een begrensde JSON-tokenlezer de vaste nesting en dubbele gedecodeerde sleutels (JSON.parse alleen verliest die informatie). Controleer numerieke tokens zonder afronding naar geldige ID's. Valideer daarna structuur en domein volgens parseState, inclusief alle relaties. Gebruik tekstnodes, vaste kleurmapping en veilige ID-verwijzingen zonder interpolatie in selectors of HTML. Geen bestandsinhoud in logging of foutmeldingen.
+Gebruik uitsluitend de velden uit de v1-specificatie. Bouw nieuwe objecten via een expliciete veldselectie. Lees lokaal met strikte UTF-8-decodering. Controleer vóór objectconstructie met een begrensde JSON-tokenlezer de vaste nesting en dubbele gedecodeerde sleutels (JSON.parse alleen verliest die informatie). Lees de versie en ID’s als gehele getallen zonder decimaalteken of exponent om afronding uit te sluiten. Valideer daarna structuur en domein volgens parseState, inclusief alle relaties. Gebruik tekstnodes, vaste kleurmapping en veilige ID-verwijzingen zonder interpolatie in selectors of HTML. Geen bestandsinhoud in logging of foutmeldingen.
 
 Gebruik voor v1 de goedgekeurde limiet van 10 MiB om mobiel geheugengebruik te beperken. Meet uitsluitend bij bestandsacties. Controleer File.size vóór lezen en de werkelijke UTF-8-exportomvang vóór downloaden. Breek bij overschrijding af zonder afkappen. Toets deze grens op echte toestellen.
 

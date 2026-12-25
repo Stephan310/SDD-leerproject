@@ -32,7 +32,7 @@ De app SHALL uitsluitend volledig geldige UTF-8 JSON tot en met 10 MiB uitvoeren
 | Rubriek | id (unieke niet-lege tekst), name (tekst, na trimmen niet leeg en uniek zonder hoofdletteronderscheid), color (gray, blue, green, orange, red, purple, teal of pink als tekst), collapsed (boolean) |
 | Taak | id (uniek positief geheel getal tot en met 9007199254740991), description (tekst met minimaal één niet-witruimteteken), completed (boolean), rubricId (exact bestaande rubriek-id) |
 
-Precies één rubriek heeft id niet-ingedeeld en naam Niet ingedeeld. Controles SHALL teksten, koppelingen en ID's ongewijzigd laten. Revisies, zoektermen en concepten blijven buiten het bestand.
+Versie en taak-ID gebruiken cijfers zonder decimaalteken of exponent. Precies één rubriek heeft id niet-ingedeeld en naam Niet ingedeeld. Controles SHALL teksten, koppelingen en ID's ongewijzigd laten. Revisies, zoektermen en concepten blijven buiten het bestand.
 
 #### Scenario: Onbekend formaat
 - **WHEN** de versie ontbreekt, tekst is of afwijkt van 1
