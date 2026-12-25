@@ -1,0 +1,25 @@
+# Tasks
+
+Uitvoering pas na expliciet akkoord. Gebruik uitsluitend synthetische gegevens in geïsoleerde browserprofielen.
+
+## 1. Bestand en opslag
+
+- [ ] 1.1 Bouw de v1-lezer, veldselectie, domeincontrole en export met lokale bestandsnaam en groottecontrole.
+- [ ] 1.2 Maak een consistente momentopname voor huidige en oudere opslag en controleer revisie en bronwaarden opnieuw bij bevestiging.
+- [ ] 1.3 Voeg één transactionele vervanging toe. Ondersteun v3 bij laden, gewone mutaties en voorkeurwijzigingen. Behandel abort, conflict, revisieoverloop en onbekende uitkomst.
+
+## 2. Bediening
+
+- [ ] 2.1 Voeg toegankelijke acties toe voor toetsenbord en aanraking met bestandskiezer, download, privacywaarschuwing en foutmeldingen.
+- [ ] 2.2 Bouw vergelijking, optionele kopie, annulering en expliciete bevestiging met bescherming tegen dubbel bedienen. Herstel focus en ververs de lijst na succes.
+- [ ] 2.3 Beschrijf handmatige overdracht, sluiten van andere tabbladen, controle van downloads en terugzetten van de vorige kopie in de handleiding.
+
+## 3. Testplan en vrijgavecriteria
+
+- [ ] 3.1 Exporteer A met een lege rubriek, ingeklapte Werk, twee gelijknamige taken met verschillende ID's en statussen, accenten en emoji. Zet een voltooide taak handmatig vooraan. Test beide weergaven met actieve zoekfilter. Importeer over afwijkende B, heropen en exporteer C. Vergelijk A en C veld voor veld inclusief beide arrayvolgordes en ID's. Controleer ook tegen de oorspronkelijke bron en herstel daarna B uit de optionele kopie.
+- [ ] 3.2 Herhaal met lege lijst, alleen lege rubrieken, ontbrekend record, beide historische bronnen en v2 met afwijkende voorkeur. Controleer lokale middernacht bij afwijkende UTC-datum en voorloopnullen.
+- [ ] 3.3 Test elke ongeldige variant uit de specificatie afzonderlijk, ook diep geneste JSON, afgeronde decimale ID, dubbele naam na trimmen, identieke gedecodeerde sleutels en de bytegrens plus/min één. Controleer onveranderde opslag en revisie, geen scriptuitvoering of netwerkverkeer.
+- [ ] 3.4 Simuleer annuleren, dubbele bevestiging, geweigerde toegang, downloadfout, quota-abort na put en afsluiten voor en na complete. Vergelijk na heropening de hele toestand met oud en nieuw. Test een fout bij opnieuw tekenen na commit.
+- [ ] 3.5 Wijzig in tab B een omschrijving zonder aantalswijziging en afzonderlijk de voorkeur tijdens het overzicht in A. Test beide schrijfvolgordes, oude sleutels en een verouderde client. Controleer conflict en v3-voorrang.
+- [ ] 3.6 Draai de bestaande browsersuite volgens README en herhaal toevoegen, bewerken, voltooien, verwijderen, rubriekbeheer, inklappen, ordenen, zoeken en opslagfouten na herstel.
+- [ ] 3.7 Wissel bestanden in beide richtingen uit tussen echte laptop en telefoon (Android en iOS). Controleer offline na laden, kleine schermen, focus, bestandskiezer, terugvinden van de download en geheugen bij de grens. Leg browser, toestel, resultaat en afwijkingen vast.
