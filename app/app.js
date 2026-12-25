@@ -46,6 +46,8 @@ const conflictMessage = 'De takenlijst is in een ander tabblad gewijzigd. Je wij
 let tasks = new Map();
 let rubrics = [{ id: defaultRubricId, name: 'Niet ingedeeld', color: 'gray', collapsed: false }];
 let database;
+let recordVersion = 2;
+let orderSources;
 let storedRevision = null;
 let importedState;
 let importedValues;
@@ -80,7 +82,7 @@ function readState() {
 }
 
 function parseState(state) {
-  if (state?.version !== 2 || !Number.isSafeInteger(state.revision) || state.revision < 0 ||
+  if (![2, 3].includes(state?.version) || !Number.isSafeInteger(state.revision) || state.revision < 0 ||
       !Array.isArray(state.rubrics) || !Array.isArray(state.tasks) ||
       !['insertion', 'open-first'].includes(state.initialOrder)) {
     throw new Error('Ongeldige opgeslagen toestand');
@@ -136,6 +138,7 @@ async function loadTasks() {
     const current = stored === undefined ? importedState : stored;
     ({ tasks, rubrics } = parseState(current));
     storedRevision = stored === undefined ? null : stored.revision;
+    recordVersion = current.version;
     initialOrder = current.initialOrder;
   } catch {
     loadFailed = true;
@@ -147,7 +150,7 @@ async function loadTasks() {
   }
 }
 
-function writeState(change, editCheck) {
+function writeState(change, editCheck, restore) {
   const expectedRevision = editCheck?.revision ?? storedRevision;
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(stateStore, 'readwrite');
@@ -169,15 +172,16 @@ function writeState(change, editCheck) {
           return;
         }
 
-        const changed = change(parsed);
+        if (restore && !sourcesMatch()) return;
+        const changed = restore ?? change(parsed);
         if (changed === null) {
           result = { unchanged: true };
           return;
         }
         const next = {
-          version: 2,
+          version: restore ? 3 : current.version,
           revision: current.revision + 1,
-          initialOrder: stored === undefined ? displayOrder : current.initialOrder,
+          initialOrder: changed.order ?? (stored === undefined ? displayOrder : current.initialOrder),
           rubrics: changed.rubrics,
           tasks: [...changed.tasks.values()],
         };
@@ -198,8 +202,16 @@ function sameTask(task, expected) {
 
 function adoptState(state) {
   ({ tasks, rubrics } = parseState(state));
+  if (storedRevision === null && state.version === 2 && orderSources) {
+    orderSources.fallback = state.initialOrder;
+  }
   storedRevision = state.revision;
+  recordVersion = state.version;
   initialOrder = state.initialOrder;
+  if (recordVersion === 3) {
+    displayOrder = initialOrder;
+    taskOrder.value = displayOrder;
+  }
 }
 
 async function saveState(change, failureMessage = storageError, editCheck, revisionMessage = conflictMessage) {
@@ -227,12 +239,28 @@ async function saveState(change, failureMessage = storageError, editCheck, revis
 }
 
 
+function readOrderSources() {
+  const saved = localStorage.getItem(taskOrderKey);
+  const legacy = saved === null && storedRevision === null && importedState.revision === 0;
+  return { saved, fallback: legacy ? localStorage.getItem(legacyOrderKey) : initialOrder };
+}
+
+function sourcesMatch() {
+  if (recordVersion === 3) return true;
+  if (storedRevision === null && importedValues.some(([key, raw]) => localStorage.getItem(key) !== raw)) return false;
+  const current = readOrderSources();
+  return orderSources && orderSources.saved === current.saved && orderSources.fallback === current.fallback;
+}
+
 function loadTaskOrder() {
   if (!loadFailed) {
     try {
-      const saved = localStorage.getItem(taskOrderKey);
-      const order = saved ?? (storedRevision === null && importedState.revision === 0 ? localStorage.getItem(legacyOrderKey) : initialOrder);
-      if (order === 'open-first') displayOrder = 'open-first';
+      if (recordVersion === 3) {
+        displayOrder = initialOrder;
+      } else {
+        orderSources = readOrderSources();
+        if ((orderSources.saved ?? orderSources.fallback) === 'open-first') displayOrder = 'open-first';
+      }
     } catch {
       // De taken blijven beschikbaar in Eigen volgorde.
     }
@@ -598,6 +626,7 @@ function renderTasks() {
   toggleTaskOrdering.hidden = !management.hidden;
   list.classList.toggle('ordering-tasks', orderingTasks);
   manageRubrics.disabled = unavailable;
+  backupButton.disabled = unavailable;
   addRubric.disabled = unavailable;
   description.disabled = loadFailed || rubricEdit !== null;
   addButton.disabled = description.disabled;
@@ -1019,14 +1048,23 @@ function finishTaskAdd() {
 document.querySelector('#cancel-add-task').addEventListener('click', () => {
   if (activeAdd && !saving) finishTaskAdd();
 });
-taskOrder.addEventListener('change', () => {
+taskOrder.addEventListener('change', async () => {
   if (loadFailed || saving) {
     taskOrder.value = displayOrder;
     return;
   }
   const nextOrder = taskOrder.value;
+  if (recordVersion === 3) {
+    taskOrder.value = displayOrder;
+    if (await saveState(current => ({ ...current, order: nextOrder }), taskOrderError)) {
+      taskOrderError.hidden = true;
+      renderTasks();
+    }
+    return;
+  }
   try {
     localStorage.setItem(taskOrderKey, nextOrder);
+    orderSources = { saved: nextOrder, fallback: initialOrder };
   } catch {
     taskOrder.value = displayOrder;
     taskOrderError.textContent = 'De voorkeur voor taakvolgorde is niet opgeslagen.';
@@ -1076,4 +1114,228 @@ loadTasks().then(() => {
   renderTasks();
   saving = false;
   list.removeAttribute('aria-busy');
+});
+
+// Bestandsversie 1 is onafhankelijk van de interne recordversie.
+const backupButton = document.querySelector('#backup');
+const backupDialog = document.querySelector('#backup-dialog');
+const backupActions = document.querySelector('#backup-actions');
+const backupReview = document.querySelector('#backup-review');
+const backupMessage = document.querySelector('#backup-message');
+const backupStatus = document.querySelector('#backup-status');
+const backupFile = document.querySelector('#backup-file');
+const cancelBackup = document.querySelector('#cancel-backup');
+const confirmRestore = document.querySelector('#confirm-restore');
+const backupLimit = 10 * 1024 * 1024;
+const invalidBackup = 'Ongeldige of beschadigde back-up. Kies een volledig JSON-bestand.';
+const unsupportedBackup = 'Ontbrekende of niet-ondersteunde bestandsversie.';
+const oversizedBackup = 'Bestand groter dan 10 MiB. Kies een kleinere back-up.';
+const staleBackup = 'De lijst of voorkeur is gewijzigd. Herlaad en vergelijk opnieuw.';
+let review;
+let backupSession = 0;
+let restoring = false;
+
+function checkFields(value, fields) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).length !== fields.length || fields.some(key => !Object.hasOwn(value, key))) {
+    throw new Error(invalidBackup);
+  }
+}
+
+// JSON.parse verliest dubbele sleutels en rondt getallen af. Controleer die
+// tokens vooraf. Alleen hoofdobject → array → record is nodig voor v1.
+function checkTokens(text) {
+  const stack = [];
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '{' || char === '[') {
+      if (stack.length >= 3) throw new Error(invalidBackup);
+      stack.push(char === '{' ? new Set() : null);
+    } else if (char === '}' || char === ']') {
+      stack.pop();
+    } else if (char === '"') {
+      const start = i;
+      while (++i < text.length && text[i] !== '"') {
+        if (text[i] === '\\') i++;
+      }
+      let next = i + 1;
+      while (/\s/.test(text[next] ?? '')) next++;
+      if (text[next] === ':') {
+        const keys = stack.at(-1);
+        const key = JSON.parse(text.slice(start, i + 1));
+        if (!keys || keys.size >= 4 || keys.has(key)) throw new Error(invalidBackup);
+        keys.add(key);
+      }
+    } else if (/[0-9]/.test(char) && /[.eE]/.test(text[i + 1] ?? '')) {
+      throw new Error(invalidBackup);
+    }
+  }
+}
+
+async function decodeBackup(file) {
+  if (file.size > backupLimit) throw new Error(oversizedBackup);
+  const bytes = await file.arrayBuffer();
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  checkTokens(text);
+  const data = JSON.parse(text);
+  if (data?.formatVersion !== 1) throw new Error(unsupportedBackup);
+  checkFields(data, ['formatVersion', 'order', 'rubrics', 'tasks']);
+  if (!Array.isArray(data.rubrics) || !Array.isArray(data.tasks)) throw new Error(invalidBackup);
+  for (const rubric of data.rubrics) checkFields(rubric, ['id', 'name', 'color', 'collapsed']);
+  for (const task of data.tasks) checkFields(task, ['id', 'description', 'completed', 'rubricId']);
+  const parsed = parseState({
+    version: 3, revision: 0, initialOrder: data.order, rubrics: data.rubrics, tasks: data.tasks,
+  });
+  return { ...parsed, order: data.order };
+}
+
+async function backupSnapshot() {
+  const stored = await readState();
+  if ((stored === undefined ? null : stored.revision) !== storedRevision || !sourcesMatch()) throw new Error(staleBackup);
+  const state = stored === undefined ? importedState : stored;
+  parseState(state);
+  return {
+    formatVersion: 1,
+    order: displayOrder,
+    rubrics: state.rubrics.map(({ id, name, color, collapsed }) => ({ id, name, color, collapsed })),
+    tasks: state.tasks.map(({ id, description, completed, rubricId }) => ({ id, description, completed, rubricId })),
+  };
+}
+
+function backupName(date) {
+  const pad = number => String(number).padStart(2, '0');
+  return `takenlijst-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}.json`;
+}
+
+function downloadBackup(snapshot) {
+  const blob = new Blob([JSON.stringify(snapshot)], { type: 'application/json' });
+  if (blob.size > backupLimit) {
+    backupMessage.textContent = 'Je lijst is te groot voor een volledige back-up (maximaal 10 MiB). Er is niets gedownload.';
+    return;
+  }
+  const link = document.createElement('a');
+  link.download = backupName(new Date());
+  link.href = URL.createObjectURL(blob);
+  try {
+    link.click();
+    backupMessage.textContent = 'Controleer of het bestand is opgeslagen voordat je verdergaat.';
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+}
+
+backupButton.addEventListener('click', () => {
+  if (saving || loadFailed || backupDialog.open) return;
+  backupSession++;
+  review = null;
+  backupStatus.textContent = '';
+  backupMessage.textContent = '';
+  backupFile.value = '';
+  backupReview.hidden = true;
+  backupActions.inert = false;
+  backupActions.hidden = false;
+  backupDialog.showModal();
+});
+backupDialog.addEventListener('cancel', event => {
+  if (restoring) event.preventDefault();
+});
+cancelBackup.addEventListener('click', () => backupDialog.close());
+backupDialog.addEventListener('close', () => {
+  if (backupDialog.open) return;
+  review = null;
+  backupButton.focus();
+});
+
+function counts(taskCount, rubricCount) {
+  return `${taskCount} ${taskCount === 1 ? 'taak' : 'taken'}, ${rubricCount} ${rubricCount === 1 ? 'rubriek' : 'rubrieken'}`;
+}
+
+async function prepareBackup(file) {
+  const session = backupSession;
+  backupActions.inert = true;
+  let readingFile = Boolean(file);
+  backupMessage.textContent = 'Lijst controleren…';
+  try {
+    const incoming = file && await decodeBackup(file);
+    readingFile = false;
+    const current = await backupSnapshot();
+    if (!backupDialog.open || session !== backupSession) return;
+    if (!incoming) {
+      downloadBackup(current);
+      return;
+    }
+    review = { current, incoming };
+    document.querySelector('#backup-counts').textContent =
+      `Nu: ${counts(current.tasks.length, current.rubrics.length)}\n` +
+      `Bestand: ${counts(incoming.tasks.size, incoming.rubrics.length)}`;
+    backupActions.hidden = true;
+    backupReview.hidden = false;
+    backupMessage.textContent = '';
+    cancelBackup.focus();
+  } catch (error) {
+    if (session !== backupSession) return;
+    const known = [staleBackup, unsupportedBackup, oversizedBackup];
+    backupMessage.textContent = known.includes(error.message) ? error.message :
+      readingFile ? invalidBackup : 'Lijst lezen of downloaden mislukt. Controleer de opslag en probeer opnieuw.';
+  } finally {
+    if (session === backupSession) backupActions.inert = false;
+  }
+}
+
+document.querySelector('#export-list').addEventListener('click', () => prepareBackup());
+document.querySelector('#import-list').addEventListener('click', () => backupFile.click());
+backupFile.addEventListener('change', () => {
+  const file = backupFile.files[0];
+  backupFile.value = '';
+  if (file) prepareBackup(file);
+});
+document.querySelector('#backup-copy').addEventListener('click', () => {
+  try {
+    downloadBackup(review.current);
+  } catch {
+    backupMessage.textContent = 'Download mislukt. Controleer de opslag en probeer opnieuw.';
+  }
+});
+
+confirmRestore.addEventListener('click', async () => {
+  if (!review || saving || restoring) return;
+  restoring = saving = true;
+  cancelBackup.disabled = true;
+  backupReview.inert = true;
+  backupMessage.textContent = 'Terugzetten…';
+  let result;
+  try {
+    result = await writeState(null, null, review.incoming);
+    if (!result?.next) {
+      review = null;
+      backupReview.hidden = true;
+      backupMessage.textContent = staleBackup;
+      return;
+    }
+    adoptState(result.next);
+    orderingTasks = false;
+    nextTaskId = 1;
+    query = searchField.value = taskPosition.textContent = '';
+    searchPanel.hidden = true;
+    openSearch.setAttribute('aria-expanded', 'false');
+    storageError.hidden = taskOrderError.hidden = true;
+    management.hidden = true;
+    dailyView.hidden = false;
+    manageRubrics.textContent = 'Rubrieken beheren';
+    renderTasks();
+    backupDialog.close();
+    backupStatus.textContent = 'Back-up teruggezet.';
+  } catch {
+    if (result?.next) {
+      // De transactie is al voltooid. Laat de opstartcode opnieuw lezen.
+      loadFailed = true;
+      location.reload();
+      return;
+    }
+    backupMessage.textContent = 'Terugzetten mislukt. Controleer vrije ruimte en opslagrechten. De lijst is ongewijzigd.';
+  } finally {
+    restoring = saving = false;
+    cancelBackup.disabled = false;
+    backupReview.inert = false;
+  }
 });

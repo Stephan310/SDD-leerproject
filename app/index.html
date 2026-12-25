@@ -54,7 +54,27 @@
     <div class="rubric-actions">
       <button id="manage-rubrics" type="button" aria-controls="rubric-management">Rubrieken beheren</button>
       <button id="add-rubric" type="button">Nieuwe rubriek</button>
+      <button id="backup" type="button" aria-haspopup="dialog" disabled>Back-up</button>
     </div>
+    <p id="backup-status" role="status"></p>
+    <dialog id="backup-dialog" aria-labelledby="backup-title" aria-describedby="backup-warning">
+      <h2 id="backup-title">Back-up</h2>
+      <p id="backup-warning">Het bestand is onversleuteld. Bewaar het privé en gebruik alleen vertrouwde bestanden.</p>
+      <div id="backup-actions">
+        <p>Alle taken en rubrieken, ook buiten de zoekresultaten. Maximaal 10 MiB.</p>
+        <button id="export-list" type="button">Back-up maken</button>
+        <button id="import-list" type="button">Back-up terugzetten</button>
+        <input id="backup-file" type="file" accept=".json,application/json" hidden>
+      </div>
+      <div id="backup-review" hidden>
+        <p id="backup-counts"></p>
+        <p><strong>Alle huidige taken en rubrieken worden vervangen.</strong> Sluit andere tabbladen met de takenlijst.</p>
+        <button id="backup-copy" type="button">Eerst huidige lijst downloaden</button>
+        <button id="confirm-restore" type="button">Alles vervangen en terugzetten</button>
+      </div>
+      <p id="backup-message" aria-live="assertive"></p>
+      <button id="cancel-backup" type="button">Annuleren</button>
+    </dialog>
     <p id="storage-error" role="alert" hidden></p>
     <form id="rubric-form" novalidate hidden>
       <div id="rubric-name-field">

@@ -20,6 +20,49 @@ in een normale sessie met beschikbare, niet gewiste opslag. Open steeds
 http://127.0.0.1:8000/. Protocol, host en poort moeten gelijk blijven. Zorg
 dat de lokale server draait wanneer je de app opent.
 
+## Back-up maken en terugzetten
+
+Kies onder de lijst **Back-up**. Rond een open bewerking eerst af of annuleer
+die. Je gegevens blijven in de browser en het door jou gekozen bestand.
+Het JSON-bestand is **onversleuteld**. Bewaar het privé, bijvoorbeeld op
+een eigen gegevensdrager. Controleer waar je browser downloads opslaat.
+
+1. Kies **Back-up maken**. Zoek in Downloads naar bijvoorbeeld
+   `takenlijst-2027-04-03-0805.json` (lokale datum en tijd). Controleer of
+   het bestand er echt staat. Bij herhaling binnen dezelfde minuut kan de
+   browser een volgnummer toevoegen. Ook verborgen taken, lege rubrieken,
+   inklapstanden en de volgorde gaan mee.
+2. Kopieer het bestand voor overdracht zelf naar het andere apparaat.
+   Open daar de takenlijst. Sluit andere tabbladen met deze app.
+3. Kies **Back-up → Back-up terugzetten** en selecteer een vertrouwd
+   bestand. Controleer beide aantallen. De standaardrubriek telt mee.
+   Kies desgewenst **Eerst huidige lijst downloaden** en controleer die
+   kopie. Met **Annuleren** blijft de lijst intact.
+4. **Alles vervangen en terugzetten** vervangt ook de volgordevoorkeur.
+   Een lege back-up verwijdert alle taken. Controleer na herladen de
+   inhoud. Bij vergissing kun je de vorige kopie op dezelfde manier
+   terugzetten. Zonder kopie kan de oude inhoud verloren zijn.
+
+Bestandsversie 1 ondersteunt maximaal 10 MiB (10.485.760 UTF-8-bytes).
+Een grotere lijst geeft bij export een waarschuwing en geen deelbestand.
+Wis in dat geval geen browsergegevens. Bij ruimtegebrek maak je elders
+ruimte vrij. Herlaad bij conflicten en vergelijk opnieuw. Na een
+onderbreking controleer je eerst welke volledige lijst is geladen.
+
+## Herstel bij een mislukte software-update
+
+Vanaf het eerste herstel gebruikt de app recordversie 3. Bewaar de geteste
+v3-versie als herstelbasis. Stop bij een defect de uitrol. De vorige versie
+`9cf3421` blokkeert bij v3 het laden en schrijven. Laat gebruikers het
+profiel en de sitegegevens intact houden. Wis of converteer de database
+niet. Corrigeer de fout op de compatibele basis en draai de browsersuite
+met volledige Git-historie. De versiewisselproef controleert de blokkade,
+de ongewijzigde inhoud en verdere bewerking na herstel. Lever na beoordeling
+de compatibele versie op hetzelfde protocol, dezelfde host en poort.
+Heropen in hetzelfde profiel, vergelijk de lijst en maak een back-up.
+
+## Controles
+
 Controleer het herstel in Edge met twee testtaken. Vink de eerste af en laat
 de tweede onvoltooid. Voeg een derde testtaak toe en verwijder die weer.
 Herlaad de pagina en controleer de twee overgebleven taken en hun statussen.
