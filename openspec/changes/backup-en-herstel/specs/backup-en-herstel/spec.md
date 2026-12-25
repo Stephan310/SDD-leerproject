@@ -80,3 +80,14 @@ De app SHALL de bevestigde inhoud en voorkeur samen vervangen, bij een vastgeste
 #### Scenario: Onderbreking tijdens herstel
 - **WHEN** de browser sluit tijdens het opslaan
 - **THEN** verschijnt bij succesvol heropenen de volledige oude of volledige nieuwe toestand, nooit een combinatie
+
+### Requirement: Omvang en continuïteit
+De app SHALL bij export de werkelijke UTF-8-omvang bepalen en bij overschrijding duidelijk melden dat de eigen lijst te groot is voor volledige export. Bij ingebruikname SHALL bestaande gegevens en voorkeuren behouden blijven.
+
+#### Scenario: Multibyte tekst op de grens
+- **WHEN** de volledige JSON 10485759, 10485760 of 10485761 bytes omvat
+- **THEN** slagen de eerste twee exports en volgt bij de derde een waarschuwing zonder download, inkorting of opslagwijziging
+
+#### Scenario: Softwareherstel op dezelfde herkomst
+- **WHEN** na v3-opslag tijdelijk 9cf3421 wordt geopend en vervolgens de compatibele herstelversie in hetzelfde profiel
+- **THEN** blokkeert de oude versie wijzigingen en leest de herstelversie alle gegevens en voorkeuren ongewijzigd terug

@@ -16,7 +16,7 @@ Eén volledige toestand na heropenen, ook bij onderbreking. Beperk de opslagaanp
 
 Gebruik uitsluitend de velden uit de v1-specificatie. Bouw nieuwe objecten via een expliciete veldselectie. Lees lokaal met strikte UTF-8-decodering. Controleer vóór objectconstructie met een begrensde JSON-tokenlezer de vaste nesting en dubbele gedecodeerde sleutels (JSON.parse alleen verliest die informatie). Controleer numerieke tokens zonder afronding naar geldige ID's. Valideer daarna structuur en domein volgens parseState, inclusief alle relaties. Gebruik tekstnodes, vaste kleurmapping en veilige ID-verwijzingen zonder interpolatie in selectors of HTML. Geen bestandsinhoud in logging of foutmeldingen.
 
-Stel voor v1 een limiet van 10 MiB voor om mobiel geheugengebruik te beperken. Controleer File.size vóór lezen en de werkelijke UTF-8-exportomvang vóór downloaden. Breek bij overschrijding af zonder afkappen. Toets deze grens op echte toestellen.
+Gebruik voor v1 de goedgekeurde limiet van 10 MiB om mobiel geheugengebruik te beperken. Meet uitsluitend bij bestandsacties. Controleer File.size vóór lezen en de werkelijke UTF-8-exportomvang vóór downloaden. Breek bij overschrijding af zonder afkappen. Toets deze grens op echte toestellen.
 
 ### Consistente momentopname
 
@@ -35,3 +35,9 @@ IndexedDB en localStorage delen geen transactie. Twee writes met compensatie lat
 - Een concurrerende IndexedDB-write wordt geserialiseerd. Een oude voorkeurwrite na de laatste localStorage-controle kan technisch niet worden uitgesloten. Waarschuw vooraf andere tabbladen te sluiten. Vanaf de commit heeft v3 voorrang, ook bij latere oude writes. Een eerder geopend tabblad kan verouderde gegevens tonen tot herladen.
 - Bij ruimtegebrek kan ook een vervanging tijdelijk extra ruimte vergen. Meld de fout, laat ruimte vrijmaken en opnieuw beginnen zonder de lijst te wissen. Browseropslag kan worden verwijderd. Achtergebleven historische waarden kunnen bij afzonderlijk verlies van IndexedDB weer zichtbaar worden. Alleen een apart bewaard bestand biedt dan een herstelroute.
 - Een downloadverzoek bewijst geen geslaagde opslag. Vraag de kopie te controleren. Een geldig bestand kan gemanipuleerd zijn. Gebruik vertrouwde bestanden en bewaar ze privé. Na onbedoeld bevestigd herstel kan de gebruiker de vooraf gemaakte kopie via dezelfde procedure terugzetten. Zonder kopie is er geen gegarandeerde terugweg. Voor terugkeer naar oude software is eerst een v3-compatibele lezer nodig.
+
+## Softwareherstel en vrijgave
+
+Bewaar de geteste v3-compatibele app van deze wijziging als herstelbasis. Stop bij publicatieproblemen verdere uitrol. Een tijdelijke terugzetting naar 9cf3421 blokkeert v3 via parseState zonder de database te wissen. Adviseer gebruikers niets te wissen of opnieuw in te voeren. Corrigeer de fout vooruit op de compatibele basis, herhaal de versiewisseltest en lever na beoordeling op exact dezelfde herkomst. Controleer na opnieuw openen inhoud en voorkeur en maak een kopie. Geen downgrade van records. Dit beschermt tegen incompatibele software, niet tegen al gewiste browsergegevens.
+
+Na onafhankelijke beoordeling test de opdrachtgever fysiek op Windows-laptop en Samsung Android vóór vrijgave. iOS is optioneel en onbewezen.
