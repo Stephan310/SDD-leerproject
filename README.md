@@ -80,3 +80,8 @@ node tests/browser.mjs
 ## Licenties van derden
 
 Zie de [licentievermelding voor de meegeleverde OpenSpec-skills](THIRD_PARTY_NOTICES.md).
+
+## Ontwikkelmethode
+
+Dit project volgt AI-ontwikkelmethode v0.8. Zie [AGENTS.md](AGENTS.md)
+voor de vastgelegde methodecommit, werkwijze en controles.
