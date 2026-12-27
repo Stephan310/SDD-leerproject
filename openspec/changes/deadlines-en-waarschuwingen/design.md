@@ -17,9 +17,19 @@ Voorgesteld is altijd de hele lijst, herkenbaar aan het opschrift ‘Alle open t
 Op basis 24c1852 accepteert app/app.js in IndexedDB (takenlijst, schema 1, toestand, sleutel takenlijst) record 2 en 3. Gebruik dezelfde sleutel en vanaf de eerste geslaagde wijziging record 4, ook bij voorkeurwijziging of herstel. Zo weigert de huidige app onbekende gegevens en kan ze geen deadline stil verliezen. Geen kopie van de lijst of wijziging van het databaseschema.
 
 - Lees eerst het record. Alleen bij afwezigheid volgt localStorage takenlijst:v2, anders takenlijst:v1 onder Niet ingedeeld, anders leeg. Laat de bronnen staan. Neem oude taken zonder deadline over.
-- Voor v3 en v4 geldt initialOrder. Voor v2 gaat takenlijst:volgorde:v2 voor op initialOrder. Zonder record bij revisie nul is de oudere terugval takenlijst:volgorde. Behoud de bestaande terugval Eigen volgorde bij onbekende voorkeur. Bij tijdelijke leesweigering geen onzekere voorkeur definitief migreren. Vraag opnieuw laden vóór conversie.
-- Bewaar in v4 de voorkeur en taken samen. Gebruik voor deadline hetzelfde optionele veld als in JSON v2. Controleer bronwaarden en revisie opnieuw binnen de bestaande schrijftransactie, valideer de hele opvolger en verhoog de lokale revisie één keer. Bevestig pas na voltooiing. Oude localStorage-schrijvers delen die transactie niet. Sluit oude tabbladen vóór overstap, een late oude voorkeurwijziging kan buiten v4 vallen.
+- Voor v3 en afgeronde v4 geldt uitsluitend initialOrder. Bij v2 gaat takenlijst:volgorde:v2 voor. Alleen als die sleutel ontbreekt, geldt initialOrder of, zonder databaserecord bij revisie nul, takenlijst:volgorde. Een leesbare onbekende keuze betekent Eigen volgorde.
+- Controleer lijstbron en revisie in de schrijftransactie, valideer de hele opvolger en verhoog de lokale revisie één keer. Bevestig pas na voltooiing. Gebruik voor deadline hetzelfde optionele veld als in JSON v2.
 - Maak vóór overstap indien mogelijk een gecontroleerde kopie. Bij fouten stop schrijven, behoud het profiel en heropen met een v4-compatibele herstelversie. Test herstel eerst in een apart profiel. Terugzetten van oude software maakt v4 niet leesbaar. Wis of verlaag het record nooit. Een oudere kopie mist latere wijzigingen en deadlines. Herstel alleen na controle en expliciete bevestiging.
+
+## Als alleen de oude voorkeur onleesbaar is
+
+De eis ‘Volgordevoorkeur lokaal bewaren’ en tests/browser.mjs (1186–1201 en 2032–2046 op 24c1852) vereisen stille terugval én werkende taken. Verplicht herladen zou dit blokkeren. De terugval definitief opslaan zou Open taken eerst kunnen verdringen.
+
+Voorgesteld is één tijdelijk optioneel veld in record 4. Bij leesweigering bewaart orderSource de oorspronkelijke terugvalroute (initialOrder of oude sleutel). Behoud de oorspronkelijke initialOrder. Zo verandert de bronkeuze niet wanneer de revisie stijgt. Alleen deze twee routes zijn geldig. Het veld komt nooit in JSON. Ook een fout bij hercontrole mag een lijstwijziging zo laten doorgaan zolang alle lijstbronnen en de revisie kloppen. Een vastgestelde bronwijziging blijft een conflict.
+
+Probeer bij openen en vóór iedere schrijfactie opnieuw te lezen. Toon bij herstel de gevonden voorkeur, leg die bij de eerstvolgende geslaagde schrijfactie vast en verwijder tegelijk orderSource. Een bewuste nieuwe keuze mag ook bij leesweigering de onbekende voorkeur vervangen. Controleer steeds de revisie. Export en herstel vereisen een betrouwbare huidige voorkeur en hercontrole van de bronnen, ook bij bevestiging.
+
+**Beslispunt voor Stephan.** De bestaande functionele eis blijft intact. Accepteer wel de tijdelijke afhankelijkheid van de oude sleutel. Een tabblad van 24c1852 controleert vóór lijstschrijven het record en weigert v4, maar kan vanuit v2 nog rechtstreeks de oude voorkeur schrijven. Zolang die nooit gelezen kon worden, is de laatste waarde bij herstel bepalend. Een eerdere onbekende waarde is dan niet reconstrueerbaar. Sluit oude tabbladen vóór overstap. Na vastlegging in v4 hebben oude sleutels geen invloed meer.
 
 ## Welk bestand?
 

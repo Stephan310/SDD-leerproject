@@ -7,6 +7,7 @@
 - [ ] 2.1 Leg alle scenario's vooraf vast met synthetische gegevens in aparte profielen. Gebruik handgeschreven bestanden, vaste klokmomenten en verwachte waarden uit de scenario's onafhankelijk van de app.
 - [ ] 2.2 Bouw en test invoer, categorieën en automatische updates. Controleer ook Amsterdam op 31 oktober 2027 om 00.30.01 UTC en 01.00 UTC, beide verlopen voor 02.30 lokaal.
 - [ ] 2.3 Bouw en test record 4, alle oude bronnen, voorkeuren, conflicten, onderbreking en terugkeer naar de vorige versie. Vergelijk bij fouten ruwe opslag vóór en na.
+- [ ] 2.3a Herhaal de bestaande terugvalproeven met beide voorkeurbronnen. Simuleer schrijffouten op de werkelijke opslaglaag en controleer bij herhaling ook revisie en bronroute. Test 24c1852 in een al geopend tabblad naast T26 met vastgelegde en uitgestelde voorkeur. Vergelijk na elke poging onafhankelijk het hele databaserecord en de losse sleutel.
 - [ ] 2.4 Bouw en test beide JSON-versies. Controleer import én export met multibytetekst bij 10485759, 10485760 en 10485761 bytes per versie. Alleen de laatste faalt wegens omvang. Test dubbele deadlinevelden, ongeldige UTF-8 en een fout in de laatste taak zonder enige vervanging.
 - [ ] 2.5 Draai de bestaande regressies en nieuwe browserproeven. Verplaats twee gelijknamige taken met verschillende deadlines, orden en wissel weergave. Controleer per ID behoud van deadline, status en eigen positie na terugschakelen. Zoeken op alleen waarschuwingstekst geeft geen treffers. Controleer toetsenbord, toegankelijke namen, contrast en smalle weergave.
 

@@ -52,3 +52,9 @@ De app SHALL bij bevestigd herstel de lokale waarden zonder tijdzoneomrekening o
 #### Scenario: Zelfde aantal maar andere deadline
 - **WHEN** een tweede tabblad na de vergelijking en vóór bevestiging alleen B's tijd wijzigt
 - **THEN** stopt herstel wegens conflict zonder gedeeltelijke vervanging en moet de gebruiker opnieuw laden, vergelijken en bevestigen
+
+#### Scenario: Voorkeur nog onleesbaar
+- **WHEN** de huidige voorkeur bij export of herstel niet betrouwbaar leesbaar is of bij bevestiging niet meer kan worden gecontroleerd
+- **THEN** volgt een fout zonder download, vervanging of revisiewijziging
+- **WHEN** de gebruiker na leesherstel opnieuw begint
+- **THEN** gebruikt de app de herlezen voorkeur voor de huidige kopie en vereist herstel opnieuw vergelijking en bevestiging

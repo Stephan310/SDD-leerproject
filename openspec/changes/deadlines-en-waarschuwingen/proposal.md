@@ -9,6 +9,7 @@ Een gebruiker wil in de takenlijst zien wat te laat is en wat vandaag of morgen 
 - Voeg bij een taak desgewenst een datum en eventueel een tijd toe. Beide blijven wijzigbaar en verwijderbaar.
 - Toon per open taak de termijn in woorden en kleur. Toon boven de lijst drie aantallen die vanzelf veranderen.
 - Bewaar de gekozen lokale waarden bij heropenen en overdracht. Bescherm de lijst tegen oudere schrijvers.
+- Houd taken bruikbaar bij een onleesbare voorkeur. Beoordeel de tijdelijke invloed van een oud tabblad zolang de voorkeur nog uit de oude opslag moet komen.
 
 ## Capabilities
 
