@@ -24,3 +24,8 @@ Alle proeven gebruikten synthetische gegevens en aparte browserprofielen.
 ## Openstaand
 
 Stephan toetst de echte Samsung volgens taak 3.2. Onafhankelijke eindbeoordeling inclusief gegevensbehoud en vrijgave staan open. Zie README voor herstel. Een oude voorkeur blijft kwetsbaar voor een oud tabblad zolang de overname is uitgesteld. Een export boven 10 MiB blijft onmogelijk.
+
+## Hercontrole na onafhankelijke beoordeling van 904f997
+
+- [Ongeldige invoer](specs/takenbeheer/spec.md). De nieuwe proef in checkDeadlines faalde op 904f997 bij een losse tijd tijdens bewerken. De knop vergeleek alleen de opslaanbare waarde en de geldigheid van elk veld afzonderlijk. Na de correctie is Opslaan bij werkelijk ongewijzigde invoer uitgeschakeld. Bij een losse tijd verschijnt na de opslagpoging een melding met focus op Datum. Toevoegen, bewerken, de tijd weer wissen en alleen de datum verwijderen zijn in Chromium gecontroleerd met behoud van het opgeslagen record. Een afzonderlijke proef op 360 CSS-pixels bevestigde dat na correctie 29-02-2028 12:34 ook na herladen zichtbaar bleef.
+- [Zelfde aantal maar andere deadline](specs/backup-en-herstel/spec.md). In checkBackups wijzigde het tweede tabblad na de vergelijking uitsluitend de tijd van taak 9 van 08.05 naar 09.15. Alleen de deadline en revisie veranderden. Het volledige record bleef na de geweigerde en de herhaalde bevestiging gelijk. Na herladen toonde de nieuwe vergelijking de actuele taken en pas na bevestiging werd de volledige inkomende lijst opgeslagen. De bestaande herstelcontrole volstond.

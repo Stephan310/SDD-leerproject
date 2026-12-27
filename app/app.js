@@ -576,9 +576,12 @@ function deadlineFields(prefix, draft, changed) {
     update();
     day.focus();
   };
-  function valid() {
-    const invalid = !day.validity.valid || (!day.value && (time.value || time.validity.badInput)) ? day :
+  function invalidField() {
+    return !day.validity.valid || (!day.value && (time.value || time.validity.badInput)) ? day :
       !time.validity.valid ? time : null;
+  }
+  function valid() {
+    const invalid = invalidField();
     if (!invalid) return true;
     message.textContent = invalid === day ? 'Kies een geldige, volledige datum voor de deadline.' : 'Vul een geldige tijd in uren en minuten in.';
     message.hidden = false;
@@ -587,7 +590,7 @@ function deadlineFields(prefix, draft, changed) {
     return false;
   }
   const value = () => day.value ? day.value + (time.value ? 'T' + time.value.slice(0, 5) : '') : undefined;
-  return { group, valid, value, update };
+  return { group, invalidField, valid, value, update };
 }
 
 const addDeadline = deadlineFields('add', {}, () => {});
@@ -635,7 +638,7 @@ function createTaskEditor(taskId) {
   function updateSaveButton() {
     const task = tasks.get(taskId);
     const unchanged = edit.draft === task.description && edit.rubricId === task.rubricId &&
-      due.value() === task.deadline && !due.group.querySelector('input:invalid');
+      due.value() === task.deadline && !due.invalidField();
     save.disabled = Boolean(edit.conflict) || unchanged;
   }
   field.addEventListener('input', updateDraft);

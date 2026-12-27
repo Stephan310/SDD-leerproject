@@ -2674,6 +2674,52 @@ async function checkDeadlines() {
     await (${waitForStorage})();`;
   await browserCommand('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Amsterdam' });
   await browserCommand('Emulation.setDeviceMetricsOverride', { width: 360, height: 760, mobile: true, deviceScaleFactor: 1 });
+  await check('Losse tijd bij toevoegen en bewerken houdt het concept intact', async ({ doc, fixture, settled }) => {
+    const get = selector => doc.querySelector(selector);
+    const fill = (selector, value) => {
+      const field = get(selector);
+      field.value = value;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const results = [];
+    get('.task-add').click();
+    fill('#description', 'Atlas');
+    for (const prefix of ['add', 'edit']) {
+      if (prefix === 'edit') get('.task-edit').click();
+      const save = get((prefix === 'add' ? '#task-form' : '.task-editor') + ' button[type=submit]');
+      const day = '#' + prefix + '-date';
+      const time = '#' + prefix + '-time';
+      const error = '#' + prefix + '-deadline-error';
+      const before = await fixture();
+      const initiallyDisabled = save.disabled;
+      fill(time, '08:05');
+      const canSubmit = !save.disabled;
+      save.click();
+      await settled();
+      results.push([initiallyDisabled, canSubmit, !get(error).hidden && /datum/i.test(get(error).textContent),
+        doc.activeElement === get(day), get(day).getAttribute('aria-invalid'), get(time).value,
+        JSON.stringify(await fixture()) === JSON.stringify(before)]);
+      fill(time, '');
+      results.push([save.disabled, get(error).hidden, !get(day).hasAttribute('aria-invalid')]);
+      if (prefix === 'edit') {
+        fill(day, '2028-02-29');
+        fill(time, '08:05');
+      }
+      save.click();
+      await settled();
+    }
+    const saved = await fixture();
+    get('.task-edit').click();
+    fill('#edit-date', '');
+    get('.task-editor-actions button[type=submit]').click();
+    await settled();
+    results.push([saved.tasks[0].deadline, !get('#edit-deadline-error').hidden,
+      JSON.stringify(await fixture()) === JSON.stringify(saved)]);
+    return results;
+  }, [[false, true, true, true, 'true', '08:05', true], [false, true, true],
+    [true, true, true, true, 'true', '08:05', true], [true, true, true],
+    ['2028-02-29T08:05', true, true]]);
+
   const fixtures = [
     ['2027-03-28T02:30', '2027-03-28T00:59:59.999Z', 'Vandaag'],
     ['2027-03-28T02:30', '2027-03-28T01:00Z', 'Verlopen'],
@@ -3151,8 +3197,40 @@ async function checkBackups() {
   await open();
   assert.deepEqual(await download('export-list'), timed);
   await cancel();
-  await select(source);
-  await confirm();
+  // Alleen de tijd verandert. Ook bij gelijke aantallen vervalt de oude bevestiging.
+  await withSecondTab(async ([, other]) => {
+    await reloadTab(other);
+    await select(source);
+    const before = await read();
+    assert.equal(before.tasks[1].deadline, '2028-02-29T08:05');
+    await evaluate(`${actions}.search('Café')`, other);
+    const expected = structuredClone(before);
+    expected.tasks[1].deadline = '2028-02-29T09:15';
+    expected.revision++;
+    await evaluate(`(async () => {
+      document.querySelector('[data-id="9"] .task-edit').click();
+      const time = document.querySelector('#edit-time');
+      time.value = '09:15';
+      time.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('.task-editor-actions button[type=submit]').click();
+      await (${waitForStorage})();
+    })()`, other);
+    assert.deepEqual(await read(), expected);
+    await confirm();
+    assert.match(await evaluate('backupMessage.textContent'), /gewijzigd.*Herlaad/);
+    assert.equal(await evaluate('backupReview.hidden && review === null'), true);
+    await confirm();
+    assert.deepEqual(await read(), expected);
+    await reloadTab(socket);
+    assert.equal(await evaluate('backupDialog.open'), false);
+    await select(source);
+    assert.deepEqual(await evaluate('review.current.tasks'), expected.tasks);
+    assert.deepEqual(await read(), expected);
+    await confirm();
+    assert.deepEqual(await read(), { version: 4, revision: expected.revision + 1,
+      initialOrder: source.order, rubrics: source.rubrics, tasks: source.tasks });
+  });
+  console.log('OK Alleen tijd gewijzigd in tweede tabblad vereist nieuwe vergelijking en bevestiging');
   await reloadTab(socket);
   assert.deepEqual(await evaluate('backupSnapshot()'), source);
   console.log('OK V4 na herstel met taak- en rubriekbeheer, volgorde, zoeken en opslagfout');
