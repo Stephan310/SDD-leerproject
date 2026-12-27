@@ -48,6 +48,7 @@ let rubrics = [{ id: defaultRubricId, name: 'Niet ingedeeld', color: 'gray', col
 let database;
 let recordVersion = 2;
 let orderSources;
+let orderSource;
 let storedRevision = null;
 let importedState;
 let importedValues;
@@ -82,7 +83,9 @@ function readState() {
 }
 
 function parseState(state) {
-  if (![2, 3].includes(state?.version) || !Number.isSafeInteger(state.revision) || state.revision < 0 ||
+  if (![2, 3, 4].includes(state?.version) ||
+      (Object.hasOwn(state, 'orderSource') && (state.version !== 4 || !['legacy', 'initial'].includes(state.orderSource))) ||
+      !Number.isSafeInteger(state.revision) || state.revision < 0 ||
       !Array.isArray(state.rubrics) || !Array.isArray(state.tasks) ||
       !['insertion', 'open-first'].includes(state.initialOrder)) {
     throw new Error('Ongeldige opgeslagen toestand');
@@ -105,6 +108,7 @@ function parseState(state) {
     if (!task || !Number.isSafeInteger(task.id) || task.id < 1 ||
         parsedTasks.has(task.id) || typeof task.description !== 'string' ||
         !task.description.trim() || typeof task.completed !== 'boolean' ||
+        (Object.hasOwn(task, 'deadline') && (state.version !== 4 || !validDeadline(task.deadline))) ||
         !knownRubrics.has(task.rubricId)) throw new Error('Ongeldige taak');
     parsedTasks.set(task.id, task);
   }
@@ -139,6 +143,8 @@ async function loadTasks() {
     ({ tasks, rubrics } = parseState(current));
     storedRevision = stored === undefined ? null : stored.revision;
     recordVersion = current.version;
+    orderSource = current.orderSource ?? (recordVersion === 2 ?
+      (stored === undefined && current.revision === 0 ? 'legacy' : 'initial') : undefined);
     initialOrder = current.initialOrder;
   } catch {
     loadFailed = true;
@@ -172,16 +178,18 @@ function writeState(change, editCheck, restore) {
           return;
         }
 
-        if (restore && !sourcesMatch()) return;
+        const preference = resolveOrder(current, Boolean(restore));
+        if (!preference) return;
         const changed = restore ?? change(parsed);
         if (changed === null) {
           result = { unchanged: true };
           return;
         }
         const next = {
-          version: restore ? 3 : current.version,
+          version: 4,
           revision: current.revision + 1,
-          initialOrder: changed.order ?? (stored === undefined ? displayOrder : current.initialOrder),
+          initialOrder: changed.order ?? preference.value ?? current.initialOrder,
+          ...(!changed.order && preference.pending ? { orderSource: preference.pending } : {}),
           rubrics: changed.rubrics,
           tasks: [...changed.tasks.values()],
         };
@@ -197,21 +205,17 @@ function writeState(change, editCheck, restore) {
 
 function sameTask(task, expected) {
   return task?.id === expected.id && task.description === expected.description &&
-    task.completed === expected.completed && task.rubricId === expected.rubricId;
+    task.deadline === expected.deadline && task.completed === expected.completed && task.rubricId === expected.rubricId;
 }
 
 function adoptState(state) {
   ({ tasks, rubrics } = parseState(state));
-  if (storedRevision === null && state.version === 2 && orderSources) {
-    orderSources.fallback = state.initialOrder;
-  }
   storedRevision = state.revision;
   recordVersion = state.version;
   initialOrder = state.initialOrder;
-  if (recordVersion === 3) {
-    displayOrder = initialOrder;
-    taskOrder.value = displayOrder;
-  }
+  orderSource = state.version === 2 ? 'initial' : state.orderSource;
+  orderSources = undefined;
+  loadTaskOrder();
 }
 
 async function saveState(change, failureMessage = storageError, editCheck, revisionMessage = conflictMessage) {
@@ -239,32 +243,27 @@ async function saveState(change, failureMessage = storageError, editCheck, revis
 }
 
 
-function readOrderSources() {
-  const saved = localStorage.getItem(taskOrderKey);
-  const legacy = saved === null && storedRevision === null && importedState.revision === 0;
-  return { saved, fallback: legacy ? localStorage.getItem(legacyOrderKey) : initialOrder };
-}
-
-function sourcesMatch() {
-  if (recordVersion === 3) return true;
-  if (storedRevision === null && importedValues.some(([key, raw]) => localStorage.getItem(key) !== raw)) return false;
-  const current = readOrderSources();
-  return orderSources && orderSources.saved === current.saved && orderSources.fallback === current.fallback;
+// Alleen oude voorkeuren staan buiten de transactie. Bewaar bij leesweigering
+// de oorspronkelijke terugvalroute, ook als de lijst intussen revisies opschuift.
+function resolveOrder(state, requireReadable = false) {
+  const route = state.version === 2 ? orderSource : state.orderSource;
+  if (!route) return { value: state.initialOrder };
+  let saved, fallback;
+  try {
+    saved = localStorage.getItem(taskOrderKey);
+    fallback = saved === null && route === 'legacy' ? localStorage.getItem(legacyOrderKey) : state.initialOrder;
+  } catch {
+    return requireReadable ? null : { pending: route };
+  }
+  if (orderSources && (orderSources.saved !== saved || orderSources.fallback !== fallback)) return null;
+  orderSources = { saved, fallback };
+  return { value: (saved ?? fallback) === 'open-first' ? 'open-first' : 'insertion' };
 }
 
 function loadTaskOrder() {
-  if (!loadFailed) {
-    try {
-      if (recordVersion === 3) {
-        displayOrder = initialOrder;
-      } else {
-        orderSources = readOrderSources();
-        if ((orderSources.saved ?? orderSources.fallback) === 'open-first') displayOrder = 'open-first';
-      }
-    } catch {
-      // De taken blijven beschikbaar in Eigen volgorde.
-    }
-  }
+  if (loadFailed) return;
+  const preference = resolveOrder({ version: recordVersion, initialOrder, orderSource });
+  displayOrder = preference?.value ?? 'insertion';
   taskOrder.value = displayOrder;
 }
 
@@ -474,6 +473,126 @@ function finishTaskEdit(taskId) {
   }
 }
 
+function validDeadline(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}(T([01]\d|2[0-3]):[0-5]\d)?$/.test(value)) return false;
+  const day = value.slice(0, 10);
+  const date = new Date(day + 'T00:00Z');
+  return !day.startsWith('0000') && Number.isFinite(+date) && date.toISOString().startsWith(day);
+}
+
+function localDay(date) {
+  return [String(date.getFullYear()).padStart(4, '0'), ...[date.getMonth() + 1, date.getDate()]
+    .map(n => String(n).padStart(2, '0'))].join('-');
+}
+
+// Date kiest bij een dubbele tijd de eerste passage. Bij een gat schuift
+// Date door met de lengte van het gat. Zoek dan de sprong zelf terug.
+function expiry(value) {
+  const local = new Date(value.length === 10 ? value + 'T00:00' : value);
+  if (value.length === 10) {
+    local.setHours(24, 0, 0, 0);
+    return +local;
+  }
+  if (local.getHours() === Number(value.slice(11, 13)) && local.getMinutes() === Number(value.slice(14))) {
+    return +local + 1;
+  }
+  const offset = local.getTimezoneOffset();
+  let high = +local;
+  let low = high - 86400000;
+  while (high - low > 1) {
+    const middle = Math.floor((high + low) / 2);
+    if (new Date(middle).getTimezoneOffset() === offset) high = middle;
+    else low = middle;
+  }
+  return high;
+}
+
+function deadlineText(value) {
+  return value ? value.slice(0, 10).split('-').reverse().join('-') + (value.length > 10 ? ' ' + value.slice(11) : '') : 'geen deadline';
+}
+
+let deadlineTimer;
+function refreshDeadlines(now = new Date()) {
+  clearTimeout(deadlineTimer);
+  if (loadFailed || !tasks) return;
+  const today = localDay(now);
+  const midnight = new Date(now);
+  midnight.setHours(24, 0, 0, 0);
+  const tomorrow = localDay(midnight);
+  let next = Math.min(+midnight, +now + 60000);
+  const counts = { Verlopen: 0, Vandaag: 0, Morgen: 0 };
+  const labels = new Map();
+  for (const task of tasks.values()) {
+    if (!task.deadline || task.completed) continue;
+    const end = expiry(task.deadline);
+    const day = task.deadline.slice(0, 10);
+    const label = end <= now ? 'Verlopen' : day === today ? 'Vandaag' : day === tomorrow ? 'Morgen' : 'Later';
+    if (end > now) next = Math.min(next, end);
+    if (Object.hasOwn(counts, label)) counts[label]++;
+    labels.set(task.id, label);
+  }
+  for (const element of list.querySelectorAll('.deadline')) {
+    const id = Number(element.closest('li').dataset.id);
+    const label = labels.get(id) ?? '';
+    if (element.dataset.status !== label) {
+      element.dataset.status = label;
+      element.textContent = (label ? label + ' · ' : '') + deadlineText(tasks.get(id).deadline);
+    }
+  }
+  const summary = document.querySelector('#deadline-summary');
+  const message = 'Alle open taken · ' + Object.entries(counts).map(([name, count]) => count + ' ' + name.toLowerCase()).join(' · ');
+  if (summary.textContent !== message) summary.textContent = message;
+  deadlineTimer = setTimeout(() => refreshDeadlines(), Math.max(1, next - Date.now()));
+}
+for (const event of ['focus', 'pageshow', 'visibilitychange']) {
+  window.addEventListener(event, () => refreshDeadlines());
+}
+
+function deadlineFields(prefix, draft, changed) {
+  const group = document.createElement('fieldset');
+  group.className = 'deadline-fields';
+  group.innerHTML = '<legend>Deadline (optioneel)</legend><label>Datum<input type="date" min="0001-01-01" max="9999-12-31"></label>' +
+    '<label>Tijd<input type="time"></label><button type="button">Deadline wissen</button><p role="alert" hidden></p>';
+  const [day, time] = group.querySelectorAll('input');
+  const message = group.querySelector('p');
+  message.id = prefix + '-deadline-error';
+  for (const input of [day, time]) {
+    input.id = prefix + '-' + input.type;
+    input.setAttribute('aria-describedby', message.id);
+  }
+  day.value = draft.day ?? '';
+  time.value = draft.time ?? '';
+  function update() {
+    draft.day = day.value;
+    draft.time = time.value;
+    message.hidden = true;
+    day.removeAttribute('aria-invalid');
+    time.removeAttribute('aria-invalid');
+    changed();
+  }
+  group.addEventListener('input', update);
+  group.querySelector('button').onclick = () => {
+    day.value = time.value = '';
+    update();
+    day.focus();
+  };
+  function valid() {
+    const invalid = !day.validity.valid || (!day.value && (time.value || time.validity.badInput)) ? day :
+      !time.validity.valid ? time : null;
+    if (!invalid) return true;
+    message.textContent = invalid === day ? 'Kies een geldige, volledige datum voor de deadline.' : 'Vul een geldige tijd in uren en minuten in.';
+    message.hidden = false;
+    invalid.setAttribute('aria-invalid', 'true');
+    invalid.focus();
+    return false;
+  }
+  const value = () => day.value ? day.value + (time.value ? 'T' + time.value.slice(0, 5) : '') : undefined;
+  return { group, valid, value, update };
+}
+
+const addDeadline = deadlineFields('add', {}, () => {});
+form.insertBefore(addDeadline.group, error);
+
 function createTaskEditor(taskId) {
   const edit = activeEdit;
   const editor = document.createElement('form');
@@ -486,6 +605,8 @@ function createTaskEditor(taskId) {
   const save = document.createElement('button');
   const cancel = document.createElement('button');
 
+  editor.noValidate = true;
+  const due = deadlineFields('edit', edit, updateDraft);
   editor.className = 'task-editor';
   field.id = 'edit-task-description';
   fieldLabel.htmlFor = field.id;
@@ -513,7 +634,9 @@ function createTaskEditor(taskId) {
   }
   function updateSaveButton() {
     const task = tasks.get(taskId);
-    save.disabled = Boolean(edit.conflict) || (edit.draft === task.description && edit.rubricId === task.rubricId);
+    const unchanged = edit.draft === task.description && edit.rubricId === task.rubricId &&
+      due.value() === task.deadline && !due.group.querySelector('input:invalid');
+    save.disabled = Boolean(edit.conflict) || unchanged;
   }
   field.addEventListener('input', updateDraft);
   rubricChoice.addEventListener('change', updateDraft);
@@ -538,6 +661,8 @@ function createTaskEditor(taskId) {
       return;
     }
 
+    if (!due.valid()) return;
+    const deadline = due.value();
     const base = tasks.get(taskId);
     const draft = edit.draft;
     const rubricId = edit.rubricId;
@@ -545,16 +670,18 @@ function createTaskEditor(taskId) {
     if (!await saveState((current) => {
       const task = current.tasks.get(taskId);
       if (!task) throw new Error('De taak bestaat niet meer');
-      const moving = rubricId !== base.rubricId && rubricId !== task.rubricId;
+      const moving = (overwrite || rubricId !== base.rubricId) && rubricId !== task.rubricId;
       if (moving) {
         if (!current.rubrics.some((rubric) => rubric.id === rubricId)) throw new Error('De doelrubriek bestaat niet meer');
         current.tasks.delete(taskId);
         if (!query.trim()) expandRubric(current, rubricId);
       }
       current.tasks.set(taskId, {
-        ...task, description: draft === base.description ? task.description : draft,
+        ...task, description: !overwrite && draft === base.description ? task.description : draft,
         rubricId: moving ? rubricId : task.rubricId,
       });
+      if (deadline) current.tasks.get(taskId).deadline = deadline;
+      else delete current.tasks.get(taskId).deadline;
       return current;
     }, feedback, {
       task: base,
@@ -581,7 +708,7 @@ function createTaskEditor(taskId) {
     if (!saving) finishTaskEdit(taskId);
   });
   actions.append(save, cancel);
-  editor.append(fieldLabel, field, rubricLabel, rubricChoice, feedback, actions);
+  editor.append(fieldLabel, field, rubricLabel, rubricChoice, due.group, feedback, actions);
   if (edit.conflict) {
     const panel = document.createElement('div');
     const storedText = document.createElement('p');
@@ -589,12 +716,13 @@ function createTaskEditor(taskId) {
     const keep = document.createElement('button');
     const currentTask = edit.conflict.tasks.find((task) => task.id === taskId);
     panel.className = 'edit-conflict';
+    due.group.disabled = true;
     field.disabled = true;
     rubricChoice.disabled = true;
     storedText.dataset.conflict = 'stored';
-    storedText.textContent = currentTask ? `Opgeslagen tekst: ${currentTask.description}` : 'De taak is intussen verwijderd.';
+    storedText.textContent = currentTask ? `Opgeslagen tekst: ${currentTask.description} · ${edit.conflict.rubrics.find(r => r.id === currentTask.rubricId).name} · ${deadlineText(currentTask.deadline)}` : 'De taak is intussen verwijderd.';
     ownText.dataset.conflict = 'draft';
-    ownText.textContent = `Eigen concept: ${edit.draft}`;
+    ownText.textContent = `Eigen concept: ${edit.draft} · ${rubricChoice.selectedOptions[0].textContent} · ${deadlineText(due.value())}`;
     keep.type = 'button';
     keep.textContent = 'Opgeslagen tekst behouden';
     keep.addEventListener('click', () => {
@@ -716,7 +844,8 @@ function renderTasks() {
     plus.addEventListener('click', () => {
       if (saving || activeAdd || activeEdit || rubricEdit) return;
       activeAdd = { rubricId: rubric.id };
-      description.value = '';
+      form.reset();
+      addDeadline.update();
       clearInputError();
       storageError.hidden = true;
       renderTasks();
@@ -734,6 +863,7 @@ function renderTasks() {
   }
   const message = found === 0 ? '0 taken gevonden. Probeer een andere zoekopdracht.'
     : found === 1 ? '1 taak gevonden.' : `${found} taken gevonden.`;
+  refreshDeadlines();
   searchStatus.textContent = searching ? message : '';
 }
 
@@ -765,6 +895,11 @@ function createTaskRow(task, previous, next, orderingDisabled) {
   text.textContent = task.description;
   checkTarget.append(checkbox);
   label.append(checkTarget, text);
+  if (task.deadline) {
+    const badge = document.createElement('span');
+    badge.className = 'deadline';
+    label.append(badge);
+  }
   const edit = document.createElement('button');
   const pencil = document.createElement('span');
   edit.type = 'button';
@@ -776,7 +911,8 @@ function createTaskRow(task, previous, next, orderingDisabled) {
   edit.append(pencil);
   edit.addEventListener('click', () => {
     if (activeEdit || activeAdd || rubricEdit || saving) return;
-    activeEdit = { taskId: task.id, draft: task.description, rubricId: task.rubricId };
+    activeEdit = { taskId: task.id, draft: task.description, rubricId: task.rubricId,
+      day: task.deadline?.slice(0, 10), time: task.deadline?.slice(11) };
     renderTasks();
     document.querySelector('#edit-task-description').focus();
   });
@@ -1054,26 +1190,13 @@ taskOrder.addEventListener('change', async () => {
     return;
   }
   const nextOrder = taskOrder.value;
-  if (recordVersion === 3) {
-    taskOrder.value = displayOrder;
-    if (await saveState(current => ({ ...current, order: nextOrder }), taskOrderError)) {
-      taskOrderError.hidden = true;
-      renderTasks();
-    }
-    return;
-  }
-  try {
-    localStorage.setItem(taskOrderKey, nextOrder);
-    orderSources = { saved: nextOrder, fallback: initialOrder };
-  } catch {
-    taskOrder.value = displayOrder;
+  taskOrder.value = displayOrder;
+  if (await saveState(current => ({ ...current, order: nextOrder }), taskOrderError)) {
+    taskOrderError.hidden = true;
+    renderTasks();
+  } else if (taskOrderError.textContent === storageErrorMessage) {
     taskOrderError.textContent = 'De voorkeur voor taakvolgorde is niet opgeslagen.';
-    taskOrderError.hidden = false;
-    return;
   }
-  displayOrder = nextOrder;
-  taskOrderError.hidden = true;
-  renderTasks();
 });
 
 form.addEventListener('submit', async (event) => {
@@ -1091,10 +1214,12 @@ form.addEventListener('submit', async (event) => {
 
   clearInputError();
   const { rubricId } = activeAdd;
+  if (!addDeadline.valid()) return;
+  const deadline = addDeadline.value();
   let id = nextTaskId;
   if (!await saveState((current) => {
     while (current.tasks.has(id)) id++;
-    current.tasks.set(id, { id, description: value, completed: false, rubricId });
+    current.tasks.set(id, { id, description: value, completed: false, rubricId, ...(deadline ? { deadline } : {}) });
     if (!query.trim()) expandRubric(current, rubricId);
     return current;
   })) return;
@@ -1116,7 +1241,7 @@ loadTasks().then(() => {
   list.removeAttribute('aria-busy');
 });
 
-// Bestandsversie 1 is onafhankelijk van de interne recordversie.
+// De bestandsversie is onafhankelijk van de interne recordversie.
 const backupButton = document.querySelector('#backup');
 const backupDialog = document.querySelector('#backup-dialog');
 const backupActions = document.querySelector('#backup-actions');
@@ -1130,7 +1255,7 @@ const backupLimit = 10 * 1024 * 1024;
 const invalidBackup = 'Ongeldige of beschadigde back-up. Kies een volledig JSON-bestand.';
 const unsupportedBackup = 'Ontbrekende of niet-ondersteunde bestandsversie.';
 const oversizedBackup = 'Bestand groter dan 10 MiB. Kies een kleinere back-up.';
-const staleBackup = 'De lijst of voorkeur is gewijzigd. Herlaad en vergelijk opnieuw.';
+const staleBackup = 'De lijst of voorkeur is gewijzigd of niet leesbaar. Herlaad en vergelijk opnieuw.';
 let review;
 let backupSession = 0;
 let restoring = false;
@@ -1143,7 +1268,7 @@ function checkFields(value, fields) {
 }
 
 // JSON.parse verliest dubbele sleutels en rondt getallen af. Controleer die
-// tokens vooraf. Alleen hoofdobject → array → record is nodig voor v1.
+// tokens vooraf. Alleen hoofdobject → array → record is nodig voor v1 en v2.
 function checkTokens(text) {
   const stack = [];
   for (let i = 0; i < text.length; i++) {
@@ -1163,7 +1288,7 @@ function checkTokens(text) {
       if (text[next] === ':') {
         const keys = stack.at(-1);
         const key = JSON.parse(text.slice(start, i + 1));
-        if (!keys || keys.size >= 4 || keys.has(key)) throw new Error(invalidBackup);
+        if (!keys || keys.size >= 5 || keys.has(key)) throw new Error(invalidBackup);
         keys.add(key);
       }
     } else if (/[0-9]/.test(char) && /[.eE]/.test(text[i + 1] ?? '')) {
@@ -1178,27 +1303,39 @@ async function decodeBackup(file) {
   const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   checkTokens(text);
   const data = JSON.parse(text);
-  if (data?.formatVersion !== 1) throw new Error(unsupportedBackup);
+  if (![1, 2].includes(data?.formatVersion)) throw new Error(unsupportedBackup);
   checkFields(data, ['formatVersion', 'order', 'rubrics', 'tasks']);
   if (!Array.isArray(data.rubrics) || !Array.isArray(data.tasks)) throw new Error(invalidBackup);
   for (const rubric of data.rubrics) checkFields(rubric, ['id', 'name', 'color', 'collapsed']);
-  for (const task of data.tasks) checkFields(task, ['id', 'description', 'completed', 'rubricId']);
+  for (const task of data.tasks) {
+    const fields = ['id', 'description', 'completed', 'rubricId'];
+    if (data.formatVersion === 2 && task && Object.hasOwn(task, 'deadline')) fields.push('deadline');
+    checkFields(task, fields);
+  }
   const parsed = parseState({
-    version: 3, revision: 0, initialOrder: data.order, rubrics: data.rubrics, tasks: data.tasks,
+    version: 4, revision: 0, initialOrder: data.order, rubrics: data.rubrics, tasks: data.tasks,
   });
   return { ...parsed, order: data.order };
 }
 
 async function backupSnapshot() {
   const stored = await readState();
-  if ((stored === undefined ? null : stored.revision) !== storedRevision || !sourcesMatch()) throw new Error(staleBackup);
+  if ((stored === undefined ? null : stored.revision) !== storedRevision ||
+      (stored === undefined && importedValues.some(([key, raw]) => localStorage.getItem(key) !== raw))) throw new Error(staleBackup);
   const state = stored === undefined ? importedState : stored;
   parseState(state);
+  const preference = resolveOrder(state, true);
+  if (!preference) throw new Error(staleBackup);
+  if (preference.value !== displayOrder) {
+    displayOrder = taskOrder.value = preference.value;
+    renderTasks();
+  }
   return {
-    formatVersion: 1,
-    order: displayOrder,
+    formatVersion: state.tasks.some(task => task.deadline) ? 2 : 1,
+    order: preference.value,
     rubrics: state.rubrics.map(({ id, name, color, collapsed }) => ({ id, name, color, collapsed })),
-    tasks: state.tasks.map(({ id, description, completed, rubricId }) => ({ id, description, completed, rubricId })),
+    tasks: state.tasks.map(({ id, description, completed, rubricId, deadline }) =>
+      ({ id, description, completed, rubricId, ...(deadline ? { deadline } : {}) })),
   };
 }
 

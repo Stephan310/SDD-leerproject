@@ -1,0 +1,26 @@
+# T26 – besluit en verificatie
+
+Stephan gaf op 27 december 2026 na onafhankelijke beoordeling expliciet akkoord voor implementatie van het [volledige voorstel](https://github.com/Stephan310/SDD-leerproject/commit/9f0ba8d09f6a95060969da7f162d919d6baca5ff), inclusief tijdgrenzen, klokwissels, telling tijdens zoeken, record 4, beide bestandsversies en het restrisico van oude tabbladen. Dit besluit betreft uitsluitend de bouw.
+
+## Referenties vooraf
+
+Gebruik de scenario’s onder specs en de grenswaarden uit tasks.md in geïsoleerde profielen. Vergelijk met vaste uitkomsten, zonder de app als bron voor verwachtingen.
+
+- Amsterdam, 28 maart 2027, 00.59.59 UTC → 01.00 UTC. Voor 02.30 gaat Vandaag naar Verlopen. Op 31 oktober om 00.30 UTC is 02.30 nog vandaag, één milliseconde later en bij de tweede 02.00 verlopen.
+- Oude lijst A open en B voltooid op revisie 7. Na deadline op A verwacht revisie 8. Vergelijk ook bij geweigerde voorkeurlezing en na een afgebroken transactie alle velden en losse sleutels.
+- Zelfstandige proef met Atlas, datum 2028-02-29 en 08.05. Verwacht in het bestand versie 2, één open taak onder niet-ingedeeld met deadline 2028-02-29T08:05. Verwacht dezelfde waarden na herstel. Een bestand met 2027-02-29 moet de lijst intact laten.
+
+## Uitvoering fase 2
+
+Alle proeven gebruikten synthetische gegevens en aparte browserprofielen.
+
+- Lokaal met Node 24 en Chromium 156 slaagde de volledige browsersuite. Daarna zijn de aangescherpte controles voor toetsenbord, kalender, opslag en back-ups gericht opnieuw uitgevoerd. Edge draait in GitHub Actions. Controleer de checks op de laatste PR-commit.
+- In tests/browser.mjs vergelijkt checkDeadlines vaste UTC-momenten, invoer, telling, focus, taakidentiteit, v2/v3, herhaalde conflicten en uitgestelde voorkeuren. checkBackups toetst beide formaten, ook met 10.485.759, 10.485.760 en 10.485.761 bytes. Alleen de laatste omvang werd geweigerd. Ongeldige bestanden, geweigerde opslag en afbreken na schrijven gaven geen gedeeltelijke vervanging.
+- checkVersionRollback laadt historische bestanden uit Git. In de proef met 24c1852 bleven na eerder voorbereid herstel, voorkeurwijziging, afvinken en verwijderen vanuit het oude tabblad het hele record en revisie 8 gelijk. Alleen de losse voorkeur veranderde. Na uitgestelde overname en expliciete keuze bleef revisie 9 met Open taken eerst intact.
+- De onafhankelijke browserroute buiten tests/browser.mjs gebruikte Playwright met Chromium op 360 CSS-pixels. Atlas is in 24c1852 toegevoegd, in T26 met aanraking bewerkt en na een geweigerde oude verwijdering en tijdelijk terugzetten van de software na volledige herstart teruggelezen. Het echte downloadbestand bevatte de verwachte taak (ID 1). In een tweede profiel in New York bleef na annuleren de lijst leeg. Na bevestiging bleef 08.05 lokaal behouden. De gesimuleerde klok ging van 08.04.30 voorbij 08.05. Vandaag veranderde automatisch in Verlopen. De ongeldige schrikkeldag bood geen bevestiging en na herladen bleef Atlas intact.
+- De waarschuwingsteksten hebben op de pagina-achtergrond ten minste 6,7:1 contrast volgens de relatieve luminanties. De suite controleert aanraakbediening op 320 CSS-pixels en toetsenbordbediening op 1366 CSS-pixels.
+- De controle van de sleepmarkering faalde incidenteel ook lokaal. De test wacht nu op ontvangst van de laatste pointerbeweging met een tijdslimiet en controleert daarna nog steeds de markering en opgeslagen positie. De precieze oorzaak van de eerdere incidentele fouten is niet bewezen.
+
+## Openstaand
+
+Stephan toetst de echte Samsung volgens taak 3.2. Onafhankelijke eindbeoordeling inclusief gegevensbehoud en vrijgave staan open. Zie README voor herstel. Een oude voorkeur blijft kwetsbaar voor een oud tabblad zolang de overname is uitgesteld. Een export boven 10 MiB blijft onmogelijk.

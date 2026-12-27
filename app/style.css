@@ -512,3 +512,30 @@ button {
 #backup-counts { white-space: pre-line; }
 #confirm-restore { background: #972020; color: white; }
 #backup-status:empty, #backup-message:empty { display: none; }
+
+#deadline-summary { font-size: .94rem; font-weight: 600; overflow-wrap: anywhere; }
+.deadline { grid-column: 2; overflow-wrap: anywhere; font-size: .9rem; color: #435367; }
+.deadline[data-status]:not([data-status=""]) { font-weight: 700; }
+.deadline[data-status="Verlopen"], .deadline-fields p { color: #a01924; }
+.deadline[data-status="Vandaag"] { color: #894400; }
+.deadline[data-status="Morgen"] { color: #005c54; }
+.deadline[data-status="Later"] { color: #234f89; }
+.deadline-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .5rem;
+  min-width: 0;
+  padding: .5rem 0;
+  margin: 0;
+  border: 0;
+}
+.deadline-fields label { display: grid; min-width: 0; max-width: 100%; gap: .25rem; }
+.deadline-fields input, .deadline-fields button {
+  min-height: 44px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+.deadline-fields :focus-visible { outline: 3px solid #254a71; outline-offset: 2px; }

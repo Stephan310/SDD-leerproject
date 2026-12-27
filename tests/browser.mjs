@@ -457,7 +457,7 @@ function instrumentStorage(fault, orderKey) {
   const getItem = storage.getItem;
   window.storageCalls = [];
   storage.getItem = function (key) {
-    if (fault === 'read-denied' || fault === 'phase-one-read-denied' && key === 'takenlijst:v2' ||
+    if (fault === 'legacy-read-denied' && key === 'takenlijst:volgorde' || fault === 'read-denied' || fault === 'phase-one-read-denied' && key === 'takenlijst:v2' ||
         (fault === 'order-read-denied' && key === orderKey)) {
       throw new DOMException('Leestoegang geweigerd', 'SecurityError');
     }
@@ -480,6 +480,7 @@ function instrumentStorage(fault, orderKey) {
   };
   IDBObjectStore.prototype.put = function (...args) {
     window.storageCalls.push('put');
+    if (fault === 'order-write-denied' && args[0].initialOrder !== window.expectedOrder) throw new DOMException('Schrijftoegang geweigerd', 'SecurityError');
     if (fault === 'quota') throw new DOMException('Opslag vol', 'QuotaExceededError');
     if (fault === 'write-denied') throw new DOMException('Schrijftoegang geweigerd', 'SecurityError');
     const request = put.apply(this, args);
@@ -574,6 +575,19 @@ async function checkInterface(width, touch) {
     });
     await browserCommand('Input.dispatchKeyEvent', { ...common, type: 'keyUp' });
     await settle();
+  }
+  async function tabThroughDeadline() {
+    const controls = new Set();
+    for (let i = 0; i < 15; i++) {
+      const current = await inFrame(doc => {
+        const field = doc.activeElement;
+        return field.closest('.deadline-fields') ? field.id || field.textContent : null;
+      });
+      if (!current) break;
+      controls.add(current);
+      await key('Tab', 'Tab', 9);
+    }
+    assert.deepEqual([...controls], ['edit-date', 'edit-time', 'Deadline wissen']);
   }
   async function tap(selector, edge = false) {
     const point = await inFrame((doc, { selector, edge }) => {
@@ -778,11 +792,12 @@ async function checkInterface(width, touch) {
   else await inFrame((doc) => doc.querySelector('#tasks li:last-child .task-edit').click());
   assert.equal(await draftField(), 'Concept voor A');
   assert.equal(await inFrame((doc) => doc.querySelectorAll('#tasks .task-editor').length), 1);
-  if (touch) await tap('.task-editor button[type=button]');
+  if (touch) await tap('.task-editor-actions button[type=button]');
   else {
     await key('Tab', 'Tab', 9);
     assert.equal(await inFrame(doc => doc.activeElement.id), 'edit-task-rubric');
     await key('Tab', 'Tab', 9);
+    await tabThroughDeadline();
     assert.equal(await inFrame((doc) => doc.activeElement.textContent), 'Opslaan');
     await key('Tab', 'Tab', 9);
     assert.equal(await inFrame((doc) => doc.activeElement.textContent), 'Annuleren');
@@ -813,6 +828,7 @@ async function checkInterface(width, touch) {
     await browserCommand('Input.insertText', { text: 'Bijgewerkt met toetsenbord' });
     await key('Tab', 'Tab', 9);
     await key('Tab', 'Tab', 9);
+    await tabThroughDeadline();
     assert.equal(await inFrame((doc) => doc.activeElement.textContent), 'Opslaan');
     await key('Enter', 'Enter', 13);
     assert.equal(await inFrame((doc) => doc.activeElement.matches('#tasks li:last-child .task-edit')), true);
@@ -821,7 +837,7 @@ async function checkInterface(width, touch) {
   console.log(`OK Bewerken en annuleren bij ${width} CSS-pixels, ${touch ? 'aanraking' : 'toetsenbord'}`);
   const longRubric = 'Rubrieknaam'.repeat(22);
   if (touch) {
-    await tap('.task-editor button[type=button]');
+    await tap('.task-editor-actions button[type=button]');
     await tap('#add-rubric');
   } else {
     await inFrame(doc => doc.querySelector('#add-rubric').focus());
@@ -968,7 +984,7 @@ async function checkSearch() {
     draft.dispatchEvent(new Event('input'));
     get('#close-search').click();
     const protectedDraft = [get('#close-search').disabled, draft.value, get('#task-search').value];
-    get('.task-editor button[type=button]').click();
+    get('.task-editor-actions button[type=button]').click();
     const afterCancel = get('.task-description').textContent;
     await edit('#edit-task-rubric', 'thuis');
     const result = [protectedDraft, afterCancel, doc.activeElement.closest('li').dataset.id, get('[data-rubric-id="thuis"] ul').hidden,
@@ -1004,7 +1020,7 @@ async function checkSearch() {
     get('#clear-search').click();
     const result = [checked, error, get('#edit-task-error').hidden, get('#edit-task-description').value,
       get('#edit-task-rubric').value, get('#task-search').disabled, get('#search-status').textContent];
-    get('.task-editor button[type=button]').click();
+    get('.task-editor-actions button[type=button]').click();
     return [...result, get('#task-search').value, get('#task-search').disabled, await fixture()];
   }, [true, true, false, 'Anders', 'thuis', true, '2 taken gevonden.', 'kop', false, state], state);
 }
@@ -1045,10 +1061,10 @@ async function runBrowserSuite() {
     await toggle(2);
     await toggle(0);
     const insertion = tasks();
-    const saved = JSON.stringify(await fixture());
+    const saved = await fixture();
     await chooseOrder('open-first');
     const grouped = tasks();
-    const storageUnchanged = JSON.stringify(await fixture()) === saved;
+    const storageUnchanged = JSON.stringify(await fixture()) === JSON.stringify({ ...saved, revision: saved.revision + 1, initialOrder: 'open-first' });
     const checkbox = doc.querySelector('#tasks li:last-child input');
     checkbox.focus();
     const taskId = checkbox.closest('li').dataset.id;
@@ -1180,8 +1196,8 @@ async function runBrowserSuite() {
     const third = await reload();
     return [initial, afterReload, [third.order.value, third.tasks(), localStorage.getItem(orderKey)],
       localStorage.getItem(key) === inputValue];
-  }, [['insertion', insertion, null], ['open-first', grouped, 'open-first'],
-    ['insertion', insertion, 'insertion'], true], savedTasks);
+  }, [['insertion', insertion, null], ['open-first', grouped, null],
+    ['insertion', insertion, null], true], savedTasks);
 
   for (const fault of ['invalid-order', 'order-read-denied']) {
     await check(`Terugval bij ongeldige of onleesbare voorkeur: ${fault}`, async ({ open, key, orderKey, inputValue }) => {
@@ -1204,6 +1220,7 @@ async function runBrowserSuite() {
     localStorage.setItem(key, inputValue);
     localStorage.setItem(orderKey, 'insertion');
     const { doc, order, chooseOrder, tasks } = await open('order-write-denied');
+    doc.defaultView.expectedOrder = 'insertion';
     await chooseOrder('open-first');
     const message = doc.querySelector('#task-order-error');
     return [order.value, tasks(), !message.hidden && message.textContent.includes('niet opgeslagen'),
@@ -1523,7 +1540,7 @@ async function runBrowserSuite() {
         beforeCancel: tasks(),
         unchanged: localStorage.getItem(key) === raw,
       };
-      doc.querySelector('.task-editor button[type=button]').click();
+      doc.querySelector('.task-editor-actions button[type=button]').click();
       return { ...result, afterCancel: tasks(), closed: !doc.querySelector('.task-editor'),
         unblocked: !doc.querySelector('#tasks li:last-child .task-edit').disabled,
         writes: doc.defaultView.storageCalls, unchangedAfterCancel: localStorage.getItem(key) === raw };
@@ -2002,6 +2019,7 @@ async function runBrowserSuite() {
   await checkInterface(1366, false);
   await checkInterface(320, true);
   await checkMobileMigration();
+  await checkDeadlines();
   await checkBackups();
   await checkVersionRollback();
 }
@@ -2051,6 +2069,7 @@ async function checkTaskOrdering() {
     await fixture('write', inputValue);
     localStorage.setItem(orderKey, 'open-first');
     const { doc, search, tasks, toggle, chooseOrder, order } = await open('order-write-denied');
+    doc.defaultView.expectedOrder = 'open-first';
     search('bel');
     const ids = () => tasks().map(t => t[0]);
     const result = [ids()];
@@ -2095,7 +2114,7 @@ async function checkTaskOrdering() {
     await chooseOrder('insertion');
     const ungrouped = [order('werk'), order('thuis')];
     return [rejected, revision, grouped, checked, reopened, ungrouped, (await fixture()).tasks.map(task => task.id)];
-  }, [[false, false, false, false, false], 1, [[3, 1, 2], [5, 7, 8, 4, 6]], [1, 3, 2], [3, 1, 2],
+  }, [[false, false, false, false, false], 2, [[3, 1, 2], [5, 7, 8, 4, 6]], [1, 3, 2], [3, 1, 2],
     [[3, 2, 1], [8, 5, 4, 7, 6]], [3, 8, 2, 5, 1, 4, 7, 6]], grouped);
   await restartBrowser();
   const inspect = (rubricId) => evaluate(`[...document.querySelectorAll('[data-rubric-id="${rubricId}"] li')].map(row => [
@@ -2279,13 +2298,25 @@ async function checkTaskOrderingInterface() {
   async function drag(from, to, placement, escape = false) {
     const start = await point(selector(from, '.task-grip'));
     const end = await point(`li[data-id="${to}"]`, placement === 'before' ? .15 : .85, false);
+    await evaluate(`window.dropReached = new Promise(resolve => {
+      const finish = ok => {
+        document.removeEventListener('pointermove', moved, true);
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const moved = e => {
+        if (Math.abs(e.clientX - ${end.x}) < 1 && Math.abs(e.clientY - ${end.y}) < 1) finish(true);
+      };
+      const timer = setTimeout(() => finish(false), 2000);
+      document.addEventListener('pointermove', moved, true);
+    }); true`);
     await mouse('mousePressed', start, true);
     for (const fraction of [.25, .6, 1]) {
       await mouse('mouseMoved', { x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction }, true);
     }
+    // Wacht op de echte laatste pointermove, ook wanneer Chromium events samenvoegt.
+    assert.equal(await evaluate(`window.dropReached`), true, 'Laatste muispositie ontvangen');
     if (escape) await key('Escape', 'Escape', 27);
-    // Chromium kan de laatste pointermove tot het volgende frame samenvoegen.
-    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
     const indicated = await evaluate(`Boolean(document.querySelector('li[data-id="${to}"].task-drop-${placement}'))`);
     await mouse('mouseReleased', end);
     await settle();
@@ -2626,6 +2657,199 @@ async function checkMobileMigration() {
   console.log('OK Volledige aanraakroute op 320 CSS-pixels met oude taken, lange tekst en Edge-herstart');
 }
 
+async function checkDeadlines() {
+  const base = { id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false };
+  const a = { id: 1, description: 'A', completed: false, rubricId: base.id };
+  const b = { ...a, id: 2, description: 'B', completed: true };
+  const seed = { version: 2, revision: 7, initialOrder: 'insertion', rubrics: [base], tasks: [a, b] };
+  const due = { ...a, deadline: '2028-02-29T08:05' };
+  const migrated = { ...seed, version: 4, revision: 8, initialOrder: 'open-first', tasks: [due, b] };
+  const read = () => evaluate(`(${fixtureState})()`);
+  const edit = `document.querySelector('[data-id="1"] .task-edit').click();
+    document.querySelector('#edit-date').value = '2028-02-29';
+    const time = document.querySelector('#edit-time');
+    time.value = '08:05';
+    time.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('.task-editor').requestSubmit();
+    await (${waitForStorage})();`;
+  await browserCommand('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Amsterdam' });
+  await browserCommand('Emulation.setDeviceMetricsOverride', { width: 360, height: 760, mobile: true, deviceScaleFactor: 1 });
+  const fixtures = [
+    ['2027-03-28T02:30', '2027-03-28T00:59:59.999Z', 'Vandaag'],
+    ['2027-03-28T02:30', '2027-03-28T01:00Z', 'Verlopen'],
+    ['2027-10-31T02:30', '2027-10-31T00:30Z', 'Vandaag'],
+    ['2027-10-31T02:30', '2027-10-31T00:30:00.001Z', 'Verlopen'],
+    ['2027-10-31T02:30', '2027-10-31T00:30:01Z', 'Verlopen'],
+    ['2027-10-31T02:30', '2027-10-31T01:00Z', 'Verlopen'],
+    ['2027-12-31', '2027-12-31T22:59:59.999Z', 'Vandaag'],
+    ['2027-12-31', '2027-12-31T23:00Z', 'Verlopen'],
+    ['2028-01-02', '2027-12-31T23:00Z', 'Morgen'],
+    ['2028-03-01', '2028-02-28T22:59Z', 'Later'],
+    ['2028-03-01', '2028-02-28T23:00Z', 'Morgen'],
+  ];
+  await evaluate(`(${fixtureState})('write', ${JSON.stringify(migrated)})`);
+  await reloadTab(socket);
+  assert.deepEqual(await evaluate(`${JSON.stringify(fixtures)}.map(([deadline, now]) => {
+    tasks.set(1, { ...tasks.get(1), deadline });
+    refreshDeadlines(new Date(now));
+    return list.querySelector('.deadline').dataset.status;
+  })`), fixtures.map(row => row[2]));
+  const calendar = { ...migrated, tasks: [
+    { ...a, deadline: '2027-12-31' }, { ...b, deadline: '2027-12-30' },
+    { ...a, id: 3, deadline: '2028-01-01' }, { ...a, id: 4, deadline: '2028-01-02' },
+  ] };
+  await evaluate(`(${fixtureState})('write', ${JSON.stringify(calendar)})`);
+  await reloadTab(socket);
+  assert.deepEqual(await evaluate(`(() => {
+    document.querySelector('.task-edit').click();
+    const field = document.activeElement;
+    field.value = 'concept';
+    const result = [];
+    const RealDate = Date;
+    try {
+      for (const moment of ['2027-12-31T22:59Z', '2027-12-31T23:00Z']) {
+        window.Date = class extends RealDate {
+          constructor(...args) { super(...(args.length ? args : [moment])); }
+          static now() { return RealDate.parse(moment); }
+        };
+        window.dispatchEvent(new Event('pageshow'));
+        result.push(document.querySelector('#deadline-summary').textContent,
+          [...list.querySelectorAll('.deadline')].map(node => node.dataset.status));
+      }
+      return [...result, field === document.activeElement, field.value];
+    } finally { window.Date = RealDate; }
+  })()`), ['Alle open taken · 0 verlopen · 1 vandaag · 1 morgen', ['Vandaag', 'Morgen', 'Later', ''],
+    'Alle open taken · 1 verlopen · 1 vandaag · 1 morgen', ['Verlopen', 'Vandaag', 'Morgen', ''], true, 'concept']);
+  assert.deepEqual(await read(), calendar);
+  await browserCommand('Emulation.setTimezoneOverride', { timezoneId: '' });
+
+  await check('Deadline toevoegen, wissen, annuleren, status en filter', async ({ doc, add, settled, toggle, search, fixture }) => {
+    const get = selector => doc.querySelector(selector);
+    get('.task-add').click();
+    get('#add-time').value = '08:05';
+    await add('Atlas');
+    const invalid = get('#add-date').getAttribute('aria-invalid');
+    get('#add-date').value = '2000-02-29';
+    await add('Atlas');
+    const result = [invalid, (await fixture()).tasks[0].deadline, get('.deadline').dataset.status];
+    await toggle(0);
+    result.push(get('.deadline').textContent);
+    await toggle(0);
+    search('Verlopen');
+    result.push(!get('li'), get('#deadline-summary').textContent);
+    get('#close-search').click();
+    get('.rubric-toggle').click();
+    await settled();
+    result.push(get('#deadline-summary').textContent);
+    get('.rubric-toggle').click();
+    await settled();
+    for (const action of ['button', 'submit']) {
+      get('.task-edit').click();
+      result.push(get('#edit-date').labels[0].textContent, get('#edit-time').labels[0].textContent,
+        doc.documentElement.scrollWidth <= doc.documentElement.clientWidth);
+      get('.task-editor .deadline-fields button').click();
+      get('.task-editor-actions button[type=' + action + ']').click();
+      await settled();
+      result.push((await fixture()).tasks[0].deadline ?? null);
+    }
+    return result;
+  }, ['true', '2000-02-29T08:05', 'Verlopen', '29-02-2000 08:05', true,
+    ...Array(2).fill('Alle open taken · 1 verlopen · 0 vandaag · 0 morgen'),
+    'Datum', 'Tijd', true, '2000-02-29T08:05', 'Datum', 'Tijd', true, null]);
+
+  for (const legacy of [true, false]) {
+    const route = legacy ? 'legacy' : 'initial';
+    await check('Uitgestelde voorkeur en abort ' + route, async ({ open, fixture, key, legacyOrderKey, orderKey, inputValue }) => {
+      const [old, useLegacy] = inputValue;
+      const source = useLegacy ? legacyOrderKey : orderKey;
+      localStorage.setItem(source, 'open-first');
+      if (useLegacy) localStorage.setItem(key, '[]');
+      else await fixture('write', old);
+      const page = await open(useLegacy ? 'legacy-read-denied' : 'order-read-denied');
+      await page.add('X');
+      const pending = await fixture();
+      const blocked = await page.doc.defaultView.backupSnapshot().then(() => false, () => true);
+      const fail = await open('abort-after-put');
+      await fail.add('Y');
+      const intact = JSON.stringify(await fixture()) === JSON.stringify(pending);
+      const retry = await open();
+      await retry.add('Y');
+      const final = await fixture();
+      return [blocked, pending.orderSource, pending.revision, intact, final.revision, final.initialOrder,
+        Object.hasOwn(final, 'orderSource'), localStorage.getItem(source), final.tasks.slice(-2).map(t => t.description)];
+    }, [true, route, legacy ? 1 : 8, true, legacy ? 2 : 9, 'open-first', false, 'open-first', ['X', 'Y']], [seed, legacy]);
+  }
+
+  for (const broken of [{ ...migrated, version: 5 }, { ...migrated, tasks: [a, { ...b, deadline: '2027-02-29' }] }]) {
+    await check('Onleesbaar record blokkeert taak en herstel', async ({ fixture, inputValue, open }) => {
+      await fixture('write', inputValue);
+      const { doc, add } = await open();
+      await add('Verboden');
+      return [doc.querySelector('#storage-error').hidden, doc.querySelector('#backup').disabled, await fixture()];
+    }, [false, true, broken], broken);
+  }
+
+  const twins = { ...migrated, rubrics: [base, { ...base, id: 'werk', name: 'Werk' }],
+    tasks: [due, { ...b, description: 'A', deadline: '2029-01-01' }] };
+  await check('Gelijke namen met deadlines na verplaatsen en ordenen', async ({ fixture, inputValue, open }) => {
+    await fixture('write', inputValue);
+    const page = await open();
+    for (const id of [1, 2]) {
+      page.doc.querySelector('[data-id="' + id + '"] .task-edit').click();
+      const rubric = page.doc.querySelector('#edit-task-rubric');
+      rubric.value = 'werk';
+      rubric.dispatchEvent(new Event('change'));
+      page.doc.querySelector('.task-editor').requestSubmit();
+      await page.settled();
+    }
+    await page.chooseOrder('insertion');
+    await page.doc.defaultView.moveTaskWithinRubric(2, 1, 'before');
+    await page.chooseOrder('open-first');
+    await page.chooseOrder('insertion');
+    return (await fixture()).tasks;
+  }, twins.tasks.slice().reverse().map(task => ({ ...task, rubricId: 'werk' })), twins);
+
+  await check('Expliciete keuze bij aanhoudende leesweigering', async ({ fixture, inputValue, open, orderKey }) => {
+    await fixture('write', inputValue);
+    localStorage.setItem(orderKey, 'insertion');
+    const page = await open('order-read-denied');
+    const store = page.doc.defaultView.IDBObjectStore.prototype;
+    const put = store.put;
+    store.put = () => { throw new Error('test'); };
+    await page.chooseOrder('open-first');
+    const result = [await fixture(), page.order.value, page.doc.querySelector('#task-order-error').hidden];
+    store.put = put;
+    await page.chooseOrder('open-first');
+    return [...result, await fixture(), localStorage.getItem(orderKey)];
+  }, [seed, 'insertion', false, { ...seed, version: 4, revision: 8, initialOrder: 'open-first' }, 'insertion'], seed);
+
+  for (const version of [2, 3]) {
+    const old = { ...seed, version, initialOrder: 'open-first' };
+    await evaluate(`localStorage.removeItem('${taskOrderKey}'); (${fixtureState})('write', ${JSON.stringify(old)})`);
+    await reloadTab(socket);
+    await evaluate(`(async () => { ${edit} })()`);
+    assert.deepEqual(await read(), migrated);
+  }
+
+  await withSecondTab(async ([, other]) => {
+    await reloadTab(other);
+    await evaluate("document.querySelector('.task-edit').click(); document.querySelector('.task-editor .deadline-fields button').click()", other);
+    const save = time => evaluate(`(async () => { ${edit.replace('08:05', time)} })()`);
+    const submit = selector => evaluate(`(async () => { document.querySelector('${selector}').click(); await (${waitForStorage})(); })()`, other);
+    await save('10:00');
+    await submit('.task-editor-actions button[type=submit]');
+    assert.match(await evaluate("document.querySelector('[data-conflict=draft]').textContent", other), /geen deadline/);
+    await save('11:00');
+    await submit('.edit-conflict button[type=submit]');
+    assert.match(await evaluate("document.querySelector('[data-conflict=stored]').textContent", other), /11:00/);
+    assert.equal((await read()).tasks[0].deadline, '2028-02-29T11:00');
+    await submit('.edit-conflict button[type=submit]');
+    assert.deepEqual((await read()).tasks, [a, b]);
+  });
+  console.log('OK Klokgrenzen, zomer- en wintertijd, v2/v3 en herhaald deadlineconflict');
+  await browserCommand('Emulation.clearDeviceMetricsOverride');
+}
+
 async function checkBackups() {
   const base = { id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false };
   const empty = { formatVersion: 1, order: 'insertion', rubrics: [base], tasks: [] };
@@ -2729,7 +2953,7 @@ async function checkBackups() {
   await wait(`performance.timeOrigin !== ${started} && document.readyState === 'complete' && typeof saving !== 'undefined' && !saving`);
   const after = await read();
   assert.deepEqual(after, after.revision === prior.revision ? prior : {
-    version: 3, revision: prior.revision + 1, initialOrder: source.order, rubrics: source.rubrics, tasks: source.tasks,
+    version: 4, revision: prior.revision + 1, initialOrder: source.order, rubrics: source.rubrics, tasks: source.tasks,
   });
   await select(empty);
   await confirm();
@@ -2775,9 +2999,15 @@ async function checkBackups() {
   assert.deepEqual(await read(), state);
 
   await open();
-  const bad = ['{', 'null', '{"formatVersion":1,"formatVersion":1}', JSON.stringify(empty).replace('{', '{"__proto__":{},'),
+  const timed = { ...source, formatVersion: 2, tasks: [task, { ...task, id: 9, deadline: '2028-02-29T08:05' }] };
+  const bad = [
+    JSON.stringify(timed).replace('"deadline":', '"deadline":"2028-01-01","deadline":'),
+    JSON.stringify({ ...timed, formatVersion: 1 }),
+    ...[null, '', '0000-01-01', '2027-02-29', '12:00', '2028-01-01T24:00', '2028-01-01T12:00Z'].map(deadline =>
+      JSON.stringify({ ...timed, tasks: [task, { ...task, id: 9, deadline }] })),
+    '{', 'null', '{"formatVersion":1,"formatVersion":1}', JSON.stringify(empty).replace('{', '{"__proto__":{},'),
     JSON.stringify(empty).replace('{', '{"ord\\u0065r":"insertion",'), JSON.stringify(source).replace('"id":8', '"id":8.00000000000000001'),
-    ...[{}, { ...empty, formatVersion: 2 }, { ...empty, formatVersion: '1' }, { ...empty, rubrics: [] },
+    ...[{}, { ...empty, formatVersion: 3 }, { ...empty, formatVersion: '1' }, { ...empty, rubrics: [] },
       { ...empty, order: 'anders' }, { ...empty, rubrics: [base, work, work] },
       { ...empty, rubrics: [base, { ...work, name: ' niet ingedeeld ' }] },
       { ...empty, rubrics: [{ ...base, color: 'url(x)' }] }, { ...empty, tasks: [task] },
@@ -2793,9 +3023,10 @@ async function checkBackups() {
   assert.deepEqual(await read(), state);
 
   // Controleer echte UTF-8 bytes aan beide kanten zonder drie grote downloads.
-  for (const offset of [-1, 0, 1]) {
+  for (const version of [1, 2]) for (const offset of [-1, 0, 1]) {
     const result = await evaluate(`(async () => {
       const input = ${JSON.stringify(source)};
+      if (${version} === 2) { input.formatVersion = 2; input.tasks[0].deadline = "2028-02-29T08:05"; }
       const target = 10485760 + (${offset});
       input.tasks[0].description += 'x'.repeat(target - new Blob([JSON.stringify(input)]).size);
       const file = new File([JSON.stringify(input)], 'groot.json');
@@ -2841,12 +3072,12 @@ async function checkBackups() {
     await evaluate(`${actions}.chooseOrder('insertion')`, other);
     await confirm();
     assert.match(await evaluate('backupMessage.textContent'), /gewijzigd/);
-    assert.deepEqual(await read(), state);
+    assert.deepEqual(await read(), { ...state, version: 4, revision: 13 });
     await reloadTab(socket);
     await select(empty);
     await evaluate(`(async () => { ${edit} await (${waitForStorage})(); })()`, other);
     const changed = await read();
-    assert.equal(changed.revision, 13);
+    assert.equal(changed.revision, 14);
     await confirm();
     assert.match(await evaluate('backupMessage.textContent'), /gewijzigd/);
     assert.deepEqual(await read(), changed);
@@ -2857,7 +3088,7 @@ async function checkBackups() {
     assert.equal(await evaluate('storageError.hidden', other), false);
   });
   await reloadTab(socket);
-  assert.deepEqual(await read(), { version: 3, revision: 14, initialOrder: 'insertion', rubrics: [base], tasks: [] });
+  assert.deepEqual(await read(), { version: 4, revision: 15, initialOrder: 'insertion', rubrics: [base], tasks: [] });
   await evaluate(`${actions}.add('Tijdelijk')`);
   await select(exported);
   const temporary = await download('backup-copy');
@@ -2886,7 +3117,7 @@ async function checkBackups() {
   await cancel();
   await reloadTab(socket);
   await evaluate(`${actions}.chooseOrder('open-first')`);
-  // Werk door met het v3-record na het terugzetten.
+  // Werk door met het v4-record na het terugzetten.
   const act = code => evaluate(`(async () => { ${code}; await (${waitForStorage})(); })()`);
   await act("document.querySelector('.rubric-toggle').click()");
   await act(edit);
@@ -2902,7 +3133,7 @@ async function checkBackups() {
   await act("addRubric.click(); rubricName.value = 'Extra'; rubricForm.requestSubmit()");
   await reloadTab(socket);
   const updated = await read();
-  assert.equal(updated.version, 3);
+  assert.equal(updated.version, 4);
   assert.equal(updated.rubrics[0].collapsed, false);
   assert.ok(updated.rubrics.some(item => item.name === 'Extra'));
   assert.equal(updated.tasks.find(item => item.id === 2).description, 'Gewijzigd');
@@ -2914,7 +3145,17 @@ async function checkBackups() {
   await confirm();
   assert.deepEqual(await read(), updated);
   await reloadTab(socket);
-  console.log('OK V3 na herstel met taak- en rubriekbeheer, volgorde, zoeken en opslagfout');
+  await select(timed);
+  await confirm();
+  await reloadTab(socket);
+  await open();
+  assert.deepEqual(await download('export-list'), timed);
+  await cancel();
+  await select(source);
+  await confirm();
+  await reloadTab(socket);
+  assert.deepEqual(await evaluate('backupSnapshot()'), source);
+  console.log('OK V4 na herstel met taak- en rubriekbeheer, volgorde, zoeken en opslagfout');
   console.log('OK Opslagfouten, abort na put, tabbladconflicten, leeg herstel en export-import-export');
 }
 
@@ -2922,10 +3163,12 @@ async function checkVersionRollback() {
   const previousCommit = '3e6837f';
   const assets = [['/', 'index.html', 'text/html'], ['/app.js', 'app.js', 'text/javascript'], ['/style.css', 'style.css', 'text/css']];
   const root = new URL('../', import.meta.url);
-  const versions = await Promise.all(['previous', 'rubrics', 'beforeBackup'].map(async (version) =>
+  const versions = await Promise.all(['previous', 'rubrics', 'beforeBackup', 'beforeDeadlines'].map(async (version) =>
     new Map(await Promise.all(assets.map(async ([path, file, contentType]) => [path, {
       contentType,
-      body: version === 'beforeBackup'
+      body: version === 'beforeDeadlines'
+        ? execFileSync('git', ['show', `24c1852:app/${file}`], { cwd: root })
+        : version === 'beforeBackup'
         ? execFileSync('git', ['show', `9cf3421:app/${file}`], { cwd: root })
         : version === 'previous'
         ? execFileSync('git', ['show', `${previousCommit}:app/${file}`], { cwd: root })
@@ -3009,7 +3252,7 @@ async function checkVersionRollback() {
       confirmRestore.click();
     })()`);
     const restored = await evaluate(`(${fixtureState})()`);
-    assert.equal(restored.version, 3);
+    assert.equal(restored.version, 4);
     await openVersion(2);
     assert.equal(await evaluate('loadFailed && addButton.disabled && taskOrder.disabled'), true);
     await evaluate("form.requestSubmit()");
@@ -3021,7 +3264,77 @@ async function checkVersionRollback() {
     await evaluate(`(${browserActions})(document, ${waitForStorage}).add('Na herstel')`);
     await openVersion(1);
     assert.equal((await evaluate(`(${fixtureState})()`)).tasks.at(-1).description, 'Na herstel');
-    console.log('OK Softwareherstel v3 via 9cf3421, inclusief schrijfblokkade, voorkeur en nieuwe taak');
+    console.log('OK Softwareherstel v4 via 9cf3421, inclusief schrijfblokkade, voorkeur en nieuwe taak');
+    // Het oude tabblad draait echt de JavaScript van vóór T26 op dezelfde origin.
+    const rubricId = 'niet-ingedeeld';
+    const oldState = {
+      version: 2, revision: 7, initialOrder: 'insertion',
+      rubrics: [{ id: rubricId, name: 'Niet ingedeeld', color: 'gray', collapsed: false }],
+      tasks: [{ id: 1, description: 'A', completed: false, rubricId }, { id: 2, description: 'B', completed: true, rubricId }],
+    };
+    for (const pending of [false, true]) {
+      await evaluate(`localStorage.setItem('${taskOrderKey}', 'open-first'); (${fixtureState})('write', ${JSON.stringify(oldState)})`);
+      await openVersion(3);
+      await withSecondTab(async ([oldTab, newTab]) => {
+        await evaluate(`(async () => {
+          backupButton.click();
+          await prepareBackup(new File([JSON.stringify({formatVersion:1, order:'insertion', rubrics, tasks:[]})], 'oud.json'));
+        })()`, oldTab);
+        assert.equal(await evaluate('backupReview.hidden', oldTab), false);
+        version = versions[1];
+        await browserCommand('Page.enable', {}, newTab);
+        const script = pending && await browserCommand('Page.addScriptToEvaluateOnNewDocument', {
+          source: `(${instrumentStorage})('order-read-denied', '${taskOrderKey}')`,
+        }, newTab);
+        await browserCommand('Page.navigate', { url: testUrl }, newTab);
+        for (let i = 0; i < 50; i++) {
+          if (await evaluate(`location.href === '${testUrl}' && !!document.querySelector('.task-edit')`, newTab)) break;
+          await delay(100);
+        }
+        await evaluate(`(async () => {
+          document.querySelector('.task-edit').click();
+          document.querySelector('#edit-date').value = '2028-02-29';
+          const time = document.querySelector('#edit-time');
+          time.value = '08:05';
+          time.dispatchEvent(new Event('input', { bubbles: true }));
+          document.querySelector('.task-editor').requestSubmit();
+          await (${waitForStorage})();
+        })()`, newTab);
+        const expected = { ...oldState, version: 4, revision: 8,
+          ...(pending ? { orderSource: 'initial' } : { initialOrder: 'open-first' }),
+          tasks: [{ ...oldState.tasks[0], deadline: '2028-02-29T08:05' }, oldState.tasks[1]] };
+        const verify = async order => assert.deepEqual(await evaluate(
+          `(async () => [await (${fixtureState})(), localStorage.getItem('${taskOrderKey}')])()`, oldTab), [expected, order]);
+        await verify('open-first');
+        await evaluate(`(async () => {
+          confirmRestore.click();
+          while (restoring) await new Promise(resolve => setTimeout(resolve, 20));
+          cancelBackup.click();
+        })()`, oldTab);
+        await verify('open-first');
+        const actions = `(${browserActions})(document, ${waitForStorage})`;
+        for (const action of ["chooseOrder('insertion')", 'toggle(0)', 'remove(1)']) {
+          await evaluate(`${actions}.${action}`, oldTab);
+          await verify('insertion');
+        }
+        if (pending) await browserCommand('Page.removeScriptToEvaluateOnNewDocument', script, newTab);
+        await reloadTab(newTab);
+        assert.equal(await evaluate('taskOrder.value', newTab), pending ? 'insertion' : 'open-first');
+        await verify('insertion');
+        if (pending) {
+          await evaluate(`${actions}.chooseOrder('open-first')`, newTab);
+          delete expected.orderSource;
+          expected.initialOrder = 'open-first';
+          expected.revision = 9;
+          await evaluate(`${actions}.chooseOrder('open-first')`, oldTab);
+          await evaluate(`${actions}.chooseOrder('insertion')`, oldTab);
+          await verify('insertion');
+          await reloadTab(newTab);
+          assert.equal(await evaluate('taskOrder.value', newTab), 'open-first');
+        }
+      });
+    }
+    console.log('OK Open tabblad 24c1852 bij vaste en uitgestelde voorkeur');
     console.log(`OK Versiewissel met ${previousCommit} op één testadres: oude opslag intact, eigen taak en indeling hersteld`);
   } finally {
     server.closeAllConnections();
