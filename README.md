@@ -83,5 +83,5 @@ Zie de [licentievermelding voor de meegeleverde OpenSpec-skills](THIRD_PARTY_NOT
 
 ## Ontwikkelmethode
 
-Dit project volgt AI-ontwikkelmethode v0.8. Zie [AGENTS.md](AGENTS.md)
+Dit project volgt AI-ontwikkelmethode v0.9. Zie [AGENTS.md](AGENTS.md)
 voor de vastgelegde methodecommit, werkwijze en controles.
