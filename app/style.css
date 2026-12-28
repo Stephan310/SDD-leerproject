@@ -31,7 +31,7 @@ body {
 main {
   max-width: 38rem;
   margin: 2rem auto;
-  padding: 0 1rem;
+  padding: 0 min(1rem, 5vw);
 }
 
 label {
@@ -513,13 +513,54 @@ button {
 #confirm-restore { background: #972020; color: white; }
 #backup-status:empty, #backup-message:empty { display: none; }
 
-#deadline-summary { font-size: .94rem; font-weight: 600; overflow-wrap: anywhere; }
-.deadline { grid-column: 2; overflow-wrap: anywhere; font-size: .9rem; color: #435367; }
-.deadline[data-status]:not([data-status=""]) { font-weight: 700; }
-.deadline[data-status="Verlopen"], .deadline-fields p { color: #a01924; }
-.deadline[data-status="Vandaag"] { color: #894400; }
-.deadline[data-status="Morgen"] { color: #005c54; }
-.deadline[data-status="Later"] { color: #234f89; }
+#deadline-summary, .deadline-counts, .deadline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .4rem;
+  overflow-wrap: anywhere;
+}
+
+#deadline-summary { column-gap: .85rem; }
+.deadline-label {
+  padding: .15em .55em;
+  border-radius: .45em;
+  font-size: .875rem;
+  line-height: 1.45;
+  font-weight: 700;
+}
+.deadline-label[data-status="Verlopen"] { background: #ffe2e5; color: #800f1a; }
+.deadline-label[data-status="Vandaag"] { background: #ffe8cb; color: #713500; }
+.deadline-label[data-status="Morgen"] { background: #ddecff; color: #153767; }
+
+.task-label:has(.deadline) { row-gap: .15rem; }
+.task-label:has(.deadline) .task-check { grid-row: 1 / 3; }
+.task-label:has(.deadline) .task-description { padding-bottom: 0; }
+.deadline {
+  grid-column: 2;
+  color: #24354b;
+  font-size: .9375rem;
+  font-weight: 500;
+  row-gap: .1rem;
+}
+.deadline-fields p { color: #a01924; }
+
+main { container-type: inline-size; }
+@container (max-width: 24rem) {
+  #deadline-summary { flex-direction: column; align-items: start; }
+  .deadline-counts { max-width: 100%; }
+}
+@container (max-width: 16rem) {
+  .task-list-header h1 { font-size: 1.65rem; }
+  .task-order { grid-template-columns: minmax(0, 1fr); }
+  #task-order { width: 100%; padding-inline: .1rem; font-size: .94rem; }
+  .task-list-header, .task-order, .rubric-actions { overflow-wrap: anywhere; }
+  .task-list-header button { max-width: 100%; }
+  #tasks li:has(.deadline) .task-label { grid-column: 1 / -1; }
+  #tasks li:has(.deadline) .task-edit { grid-column: 2; }
+  .rubric-counts { flex-wrap: wrap; }
+}
+
 .deadline-fields {
   display: flex;
   flex-wrap: wrap;

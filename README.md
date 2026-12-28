@@ -29,7 +29,7 @@ zodra het gekozen tijdstip voorbij is. Bij reizen blijft 08.05 dus
 08.05 op de plaatselijke klok. Een overgeslagen tijd verstrijkt bij
 de kloksprong, een dubbele tijd bij de eerste passage.
 
-Bovenaan staan de aantallen verlopen, vandaag en morgen voor de hele lijst,
+Onder **Deadlines t/m morgen** staan de aantallen Verlopen, Vandaag en Morgen voor de hele lijst,
 ook tijdens zoeken en bij ingeklapte rubrieken. Elke open taak telt hoogstens
 één keer. Later en taken zonder deadline tellen niet mee. Bij afvinken
 blijft de datum staan en vervalt de waarschuwing. Bij heropenen telt de

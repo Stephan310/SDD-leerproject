@@ -511,6 +511,14 @@ function deadlineText(value) {
   return value ? value.slice(0, 10).split('-').reverse().join('-') + (value.length > 10 ? ' ' + value.slice(11) : '') : 'geen deadline';
 }
 
+function deadlineLabel(status, count) {
+  const label = document.createElement('span');
+  label.className = 'deadline-label';
+  label.dataset.status = status;
+  label.textContent = count === undefined ? status : status + ' ' + count;
+  return label;
+}
+
 let deadlineTimer;
 function refreshDeadlines(now = new Date()) {
   clearTimeout(deadlineTimer);
@@ -536,12 +544,25 @@ function refreshDeadlines(now = new Date()) {
     const label = labels.get(id) ?? '';
     if (element.dataset.status !== label) {
       element.dataset.status = label;
-      element.textContent = (label ? label + ' · ' : '') + deadlineText(tasks.get(id).deadline);
+      const date = document.createElement('time');
+      date.dateTime = tasks.get(id).deadline;
+      date.textContent = deadlineText(date.dateTime);
+      element.replaceChildren();
+      if (label) element.append(label === 'Later' ? label : deadlineLabel(label), ' ');
+      element.append(date);
     }
   }
   const summary = document.querySelector('#deadline-summary');
-  const message = 'Alle open taken · ' + Object.entries(counts).map(([name, count]) => count + ' ' + name.toLowerCase()).join(' · ');
-  if (summary.textContent !== message) summary.textContent = message;
+  const signature = Object.values(counts).join(',');
+  if (summary.dataset.counts !== signature) {
+    const title = document.createElement('strong');
+    title.textContent = 'Deadlines t/m morgen';
+    const labels = document.createElement('span');
+    labels.className = 'deadline-counts';
+    for (const [status, count] of Object.entries(counts)) labels.append(' ', deadlineLabel(status, count));
+    summary.replaceChildren(title, labels);
+    summary.dataset.counts = signature;
+  }
   deadlineTimer = setTimeout(() => refreshDeadlines(), Math.max(1, next - Date.now()));
 }
 for (const event of ['focus', 'pageshow', 'visibilitychange']) {

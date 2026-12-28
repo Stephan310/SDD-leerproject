@@ -2300,7 +2300,7 @@ async function checkTaskOrderingInterface() {
     const end = await point(`li[data-id="${to}"]`, placement === 'before' ? .15 : .85, false);
     await evaluate(`window.dropReached = new Promise(resolve => {
       const finish = ok => {
-        document.removeEventListener('pointermove', moved, true);
+        window.removeEventListener('pointermove', moved);
         clearTimeout(timer);
         resolve(ok);
       };
@@ -2308,13 +2308,13 @@ async function checkTaskOrderingInterface() {
         if (Math.abs(e.clientX - ${end.x}) < 1 && Math.abs(e.clientY - ${end.y}) < 1) finish(true);
       };
       const timer = setTimeout(() => finish(false), 2000);
-      document.addEventListener('pointermove', moved, true);
+      window.addEventListener('pointermove', moved);
     }); true`);
     await mouse('mousePressed', start, true);
     for (const fraction of [.25, .6, 1]) {
       await mouse('mouseMoved', { x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction }, true);
     }
-    // Wacht op de echte laatste pointermove, ook wanneer Chromium events samenvoegt.
+    // Meet pas na de lijsthandler. In de capture-fase kan de markering nog ontbreken.
     assert.equal(await evaluate(`window.dropReached`), true, 'Laatste muispositie ontvangen');
     if (escape) await key('Escape', 'Escape', 27);
     const indicated = await evaluate(`Boolean(document.querySelector('li[data-id="${to}"].task-drop-${placement}'))`);
@@ -2657,6 +2657,69 @@ async function checkMobileMigration() {
   console.log('OK Volledige aanraakroute op 320 CSS-pixels met oude taken, lange tekst en Edge-herstart');
 }
 
+async function checkDeadlineLayout(task, state) {
+  const deadlines = ['2028-02-28T14:15', '2028-02-29T14:15', '2028-03-01', '2028-03-03', '2028-02-28'];
+  const sample = deadlines.map((deadline, i) => ({ ...task, id: i + 1, deadline, completed: i === 4 }));
+  const colors = [
+    ['Verlopen', 'rgb(255, 226, 229)', 'rgb(128, 15, 26)'],
+    ['Vandaag', 'rgb(255, 232, 203)', 'rgb(113, 53, 0)'],
+    ['Morgen', 'rgb(221, 236, 255)', 'rgb(21, 55, 103)'],
+  ];
+  for (const count of [1, 100, 0]) {
+    const extra = Array.from({ length: count === 100 ? 297 : 0 }, (_, i) =>
+      ({ ...sample[i % 3], id: i + 6, rubricId: 'dicht' }));
+    const data = { ...state, rubrics: [...state.rubrics, {
+      ...state.rubrics[0], id: 'dicht', name: 'Dicht', collapsed: true,
+    }], tasks: count ? [...sample, ...extra] : sample.map(row => ({ ...row, completed: true })) };
+    await evaluate(`(${fixtureState})('write', ${JSON.stringify(data)})`);
+    await reloadTab(socket);
+    for (const width of [320, 360, 1366]) {
+      await browserCommand('Emulation.setDeviceMetricsOverride', { width, height: 900, mobile: false, deviceScaleFactor: 1 });
+      for (const scale of [100, 200]) {
+        const result = await evaluate(`(() => {
+          document.documentElement.style.fontSize = '${scale}%';
+          refreshDeadlines(new Date('2028-02-29T11:00'));
+          const all = selector => [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length);
+          const box = node => node.getBoundingClientRect();
+          const title = box(document.querySelector('#deadline-summary strong'));
+          const labels = all('.deadline-counts .deadline-label');
+          const line = new Range();
+          line.selectNodeContents(document.querySelector('.task-description'));
+          const palette = selector => all(selector).map(node => {
+            const style = getComputedStyle(node);
+            return [node.textContent, style.backgroundColor, style.color];
+          });
+          const content = all('#deadline-summary strong, .deadline-label, .deadline time, .task-check, .task-edit, .task-remove');
+          const rects = content.map(box);
+          return {
+            summary: palette('.deadline-counts .deadline-label'),
+            rows: palette('.deadline .deadline-label'),
+            dates: all('.deadline').map(node => node.textContent),
+            gap: box(document.querySelector('.deadline')).top - line.getBoundingClientRect().bottom,
+            below: box(labels[0]).top >= title.bottom,
+            fits: document.documentElement.scrollWidth <= innerWidth && content.every(node =>
+              node.scrollWidth <= node.clientWidth + 1 && box(node).right <= innerWidth && box(node).left >= 0),
+            separate: rects.every((a, i) => rects.slice(i + 1).every(b =>
+              a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom)),
+            touch: all('.task-check, .task-edit, .task-remove').every(node => box(node).width >= 44 && box(node).height >= 44),
+            dateColor: getComputedStyle(document.querySelector('.deadline time')).color,
+          };
+        })()`);
+        const context = width + 'px, ' + scale + '%, aantal ' + count;
+        assert.deepEqual(result.summary, colors.map(([name, bg, fg]) => [name + ' ' + count, bg, fg]), context);
+        assert.deepEqual(result.rows, count ? colors : [], context);
+        assert.deepEqual(result.dates, ['28-02-2028 14:15', '29-02-2028 14:15', '01-03-2028', '03-03-2028', '28-02-2028']
+          .map((date, i) => count && i < 4 ? (colors[i]?.[0] ?? 'Later') + ' ' + date : date), context);
+        assert.equal(result.dateColor, 'rgb(36, 53, 75)');
+        if (scale === 100 && count === 1) assert.equal(result.below, width < 1366, context);
+        assert.ok(result.gap >= 0 && result.gap < (scale === 100 ? 19 : 39), context);
+        assert.ok(result.fits && result.separate && result.touch, context + JSON.stringify(result));
+      }
+    }
+  }
+  console.log('OK Deadlineweergave op 320, 360 en 1366 pixels met 0, 1 en 100 per status op 100% en 200%');
+}
+
 async function checkDeadlines() {
   const base = { id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false };
   const a = { id: 1, description: 'A', completed: false, rubricId: base.id };
@@ -2720,6 +2783,7 @@ async function checkDeadlines() {
     [true, true, true, true, 'true', '08:05', true], [true, true, true],
     ['2028-02-29T08:05', true, true]]);
 
+  await checkDeadlineLayout(a, migrated);
   const fixtures = [
     ['2027-03-28T02:30', '2027-03-28T00:59:59.999Z', 'Vandaag'],
     ['2027-03-28T02:30', '2027-03-28T01:00Z', 'Verlopen'],
@@ -2764,8 +2828,8 @@ async function checkDeadlines() {
       }
       return [...result, field === document.activeElement, field.value];
     } finally { window.Date = RealDate; }
-  })()`), ['Alle open taken · 0 verlopen · 1 vandaag · 1 morgen', ['Vandaag', 'Morgen', 'Later', ''],
-    'Alle open taken · 1 verlopen · 1 vandaag · 1 morgen', ['Verlopen', 'Vandaag', 'Morgen', ''], true, 'concept']);
+  })()`), ['Deadlines t/m morgen Verlopen 0 Vandaag 1 Morgen 1', ['Vandaag', 'Morgen', 'Later', ''],
+    'Deadlines t/m morgen Verlopen 1 Vandaag 1 Morgen 1', ['Verlopen', 'Vandaag', 'Morgen', ''], true, 'concept']);
   assert.deepEqual(await read(), calendar);
   await browserCommand('Emulation.setTimezoneOverride', { timezoneId: '' });
 
@@ -2800,7 +2864,7 @@ async function checkDeadlines() {
     }
     return result;
   }, ['true', '2000-02-29T08:05', 'Verlopen', '29-02-2000 08:05', true,
-    ...Array(2).fill('Alle open taken · 1 verlopen · 0 vandaag · 0 morgen'),
+    ...Array(2).fill('Deadlines t/m morgen Verlopen 1 Vandaag 0 Morgen 0'),
     'Datum', 'Tijd', true, '2000-02-29T08:05', 'Datum', 'Tijd', true, null]);
 
   for (const legacy of [true, false]) {
