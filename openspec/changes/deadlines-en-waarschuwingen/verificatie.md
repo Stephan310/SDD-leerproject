@@ -21,9 +21,9 @@ Alle proeven gebruikten synthetische gegevens en aparte browserprofielen.
 - De waarschuwingsteksten hebben op de pagina-achtergrond ten minste 6,7:1 contrast volgens de relatieve luminanties. De suite controleert aanraakbediening op 320 CSS-pixels en toetsenbordbediening op 1366 CSS-pixels.
 - De controle van de sleepmarkering faalde incidenteel ook lokaal. De test wacht nu op ontvangst van de laatste pointerbeweging met een tijdslimiet en controleert daarna nog steeds de markering en opgeslagen positie. De precieze oorzaak van de eerdere incidentele fouten is niet bewezen.
 
-## Openstaand
+## Praktijkresultaat en vervolg
 
-Stephan toetst de echte Samsung volgens taak 3.2. Onafhankelijke eindbeoordeling inclusief gegevensbehoud en vrijgave staan open. Zie README voor herstel. Een oude voorkeur blijft kwetsbaar voor een oud tabblad zolang de overname is uitgesteld. Een export boven 10 MiB blijft onmogelijk.
+Op 28 december 2026 bevestigde Stephan dat de functionaliteit van [cc14e15](https://github.com/Stephan310/SDD-leerproject/commit/cc14e15afdd8fb0f503ba1e55994ff209fe86b2f) op de Samsung en de laptop goed werkt. De visuele acceptatie van de gekozen presentatie staat nog open. Onafhankelijke eindbeoordeling inclusief gegevensbehoud en vrijgave staan open. Zie README voor herstel. Een oude voorkeur blijft kwetsbaar voor een oud tabblad zolang de overname is uitgesteld. Een export boven 10 MiB blijft onmogelijk.
 
 ## Hercontrole na onafhankelijke beoordeling van 904f997
 

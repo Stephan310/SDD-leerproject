@@ -10,7 +10,7 @@ Bereken per taak uit één gedeeld klokmoment de grens en categorie. Zo kunnen e
 
 ## Wat telt mee?
 
-Voorgesteld is altijd de hele lijst, herkenbaar aan het opschrift ‘Alle open taken’. Zo kan zoeken geen dringende taak verbergen in de telling. Zoek alleen in omschrijving en rubrieknaam. Laat zoekresultaten, rubriekkleuren, inklapstanden, aantallen en beide volgordeweergaven ongemoeid. Gebruik de bestaande formulieren en één expliciete actie om de hele deadline te wissen.
+Tel altijd over de hele lijst. Gebruik voor de samenvatting en de taakregels één gedeelde opmaak per status volgens [takenbeheer](specs/takenbeheer/spec.md). Laat labels als geheel omlopen bij ruimtegebrek. Zo kan zoeken geen dringende taak verbergen in de telling. Zoek alleen in omschrijving en rubrieknaam. Laat zoekresultaten, rubriekkleuren, inklapstanden, aantallen en beide volgordeweergaven ongemoeid. Gebruik de bestaande formulieren en één expliciete actie om de hele deadline te wissen.
 
 ## Hoe blijven gegevens bruikbaar?
 

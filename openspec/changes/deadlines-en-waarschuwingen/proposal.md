@@ -7,7 +7,7 @@ Een gebruiker wil in de takenlijst zien wat te laat is en wat vandaag of morgen 
 ## What Changes
 
 - Voeg bij een taak desgewenst een datum en eventueel een tijd toe. Beide blijven wijzigbaar en verwijderbaar.
-- Toon per open taak de termijn in woorden en kleur. Toon boven de lijst drie aantallen die vanzelf veranderen.
+- Gebruik dezelfde statuslabels bij urgente taken en in de automatisch bijgewerkte samenvatting. Toon latere deadlines neutraal.
 - Bewaar de gekozen lokale waarden bij heropenen en overdracht. Bescherm de lijst tegen oudere schrijvers.
 - Houd taken bruikbaar bij een onleesbare voorkeur. Beoordeel de tijdelijke invloed van een oud tabblad zolang de voorkeur nog uit de oude opslag moet komen.
 
@@ -23,4 +23,4 @@ Een gebruiker wil in de takenlijst zien wat te laat is en wat vandaag of morgen 
 
 Rubrieken en taakzoeken behouden hun eisen. De samenvatting staat los van de zoekresultaten en rubriektellers. Geen centraal overzicht, nieuwe sortering, externe of pushmeldingen, agenda, plandatum, herhaling, accounts of synchronisatie.
 
-Alleen een voorstel. De keuzes in design.md vragen onafhankelijke beoordeling en Stephans akkoord op de volledige voorstelcommit vóór de bouw.
+De aanvulling na de praktijkproef betreft alleen de presentatie. De telling, tijdgrenzen, opslag, back-ups en beveiliging blijven gelijk. Implementatie van de aanvulling wacht op onafhankelijke beoordeling en Stephans akkoord op de nieuwe voorstelcommit.

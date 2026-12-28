@@ -14,5 +14,8 @@
 ## 3. Onafhankelijke eindcontrole
 
 - [x] 3.1 Codex voert buiten de testsuite met echte browserbediening de keten oude versie → bewerken → herstart → downloaden → herstellen in ander profiel uit. Vergelijk bestand en scherm met vooraf vastgelegde voorbeelden. Controleer ook twee tabbladen, annuleren, foutbestand, klokovergang en herstel na terugzetten van software.
-- [ ] 3.2 Stephan toetst alleen wat simulatie onvoldoende dekt op de Samsung in Chrome. Kies en wis met aanraking een tijd, controleer leesbaarheid bij terugkeer na schermvergrendeling en of de waarschuwing zonder kleur begrijpelijk is. Verwacht actuele telling en geen afgesneden bediening.
+- [x] 3.2 Functionele praktijkproef op Samsung en laptop, zie [praktijkresultaat](verificatie.md#praktijkresultaat-en-vervolg).
+- [ ] 3.2a Laat de presentatieaanvulling onafhankelijk beoordelen en leg Stephans akkoord met commitlink vast vóór implementatie.
+- [ ] 3.2b Pas na akkoord de presentatie aan en toets de nieuwe weergavescenario’s, inclusief berekende kleuren en contrast, schermlezer en behoud van telling bij zoeken en inklappen.
+- [ ] 3.2c Laat Stephan de presentatie op Samsung en laptop visueel beoordelen, ook na terugkeer uit schermvergrendeling en zonder kleur.
 - [ ] 3.3 Leg bewijs, herstelstappen en resterende risico's vast. Laat gegevensbehoud onafhankelijk beoordelen en bij twijfel deskundig toetsen. Volg vóór vrijgave de projectcontroles.
