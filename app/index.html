@@ -14,6 +14,7 @@
       <button id="toggle-task-ordering" type="button" aria-controls="tasks">Volgorde wijzigen</button>
     </header>
     <div id="daily-view">
+      <p id="deadline-summary" role="status"></p>
       <form id="task-form" class="rubric-task-form" novalidate hidden>
         <label for="description">Taakomschrijving</label>
         <div class="entry">
@@ -68,7 +69,7 @@
       </div>
       <div id="backup-review" hidden>
         <p id="backup-counts"></p>
-        <p><strong>Alle huidige taken en rubrieken worden vervangen.</strong> Sluit andere tabbladen met de takenlijst.</p>
+        <p><strong>Alle huidige taken en rubrieken worden vervangen. Huidige deadlines kunnen verdwijnen.</strong> Sluit andere tabbladen met de takenlijst.</p>
         <button id="backup-copy" type="button">Eerst huidige lijst downloaden</button>
         <button id="confirm-restore" type="button">Alles vervangen en terugzetten</button>
       </div>

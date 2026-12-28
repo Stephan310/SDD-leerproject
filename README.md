@@ -20,6 +20,21 @@ in een normale sessie met beschikbare, niet gewiste opslag. Open steeds
 http://127.0.0.1:8000/. Protocol, host en poort moeten gelijk blijven. Zorg
 dat de lokale server draait wanneer je de app opent.
 
+## Deadlines
+
+Kies bij toevoegen of via het potlood een datum en eventueel een tijd.
+Met **Deadline wissen** verwijder je beide. Kies daarna **Opslaan**.
+Zonder tijd geldt de hele lokale dag. Met tijd is de taak verlopen
+zodra het gekozen tijdstip voorbij is. Bij reizen blijft 08.05 dus
+08.05 op de plaatselijke klok. Een overgeslagen tijd verstrijkt bij
+de kloksprong, een dubbele tijd bij de eerste passage.
+
+Onder **Deadlines t/m morgen** staan de aantallen Verlopen, Vandaag en Morgen voor de hele lijst,
+ook tijdens zoeken en bij ingeklapte rubrieken. Elke open taak telt hoogstens
+één keer. Later en taken zonder deadline tellen niet mee. Bij afvinken
+blijft de datum staan en vervalt de waarschuwing. Bij heropenen telt de
+taak weer mee. De app verstuurt geen meldingen buiten de lijst.
+
 ## Back-up maken en terugzetten
 
 Kies onder de lijst **Back-up**. Rond een open bewerking eerst af of annuleer
@@ -43,7 +58,9 @@ een eigen gegevensdrager. Controleer waar je browser downloads opslaat.
    inhoud. Bij vergissing kun je de vorige kopie op dezelfde manier
    terugzetten. Zonder kopie kan de oude inhoud verloren zijn.
 
-Bestandsversie 1 ondersteunt maximaal 10 MiB (10.485.760 UTF-8-bytes).
+Zonder deadlines schrijft de app bestandsversie 1, anders versie 2.
+Oudere apps kunnen versie 2 niet lezen. Herstel van een oude kopie vervangt
+ook alle deadlines. Beide formaten ondersteunen maximaal 10 MiB (10.485.760 UTF-8-bytes).
 Een grotere lijst geeft bij export een waarschuwing en geen deelbestand.
 Wis in dat geval geen browsergegevens. Bij ruimtegebrek maak je elders
 ruimte vrij. Herlaad bij conflicten en vergelijk opnieuw. Na een
@@ -51,9 +68,17 @@ onderbreking controleer je eerst welke volledige lijst is geladen.
 
 ## Herstel bij een mislukte software-update
 
-Vanaf het eerste herstel gebruikt de app recordversie 3. Bewaar de geteste
-v3-versie als herstelbasis. Stop bij een defect de uitrol. De vorige versie
-`9cf3421` blokkeert bij v3 het laden en schrijven. Laat gebruikers het
+Maak zo mogelijk vóór de overstap een gecontroleerde kopie. Sluit oude
+tabbladen. Vanaf de eerste geslaagde wijziging gebruikt de app recordversie 4.
+Bij een tijdelijk onleesbare volgordevoorkeur kun je in Eigen volgorde
+doorwerken. Heropen de app zodra de voorkeur weer leesbaar is. Tot die
+is overgenomen kan een oud tabblad de losse voorkeur nog wijzigen.
+Een bewuste nieuwe keuze legt de voorkeur direct vast. Bij een onleesbare
+voorkeur zijn back-up en herstel geblokkeerd.
+
+Bewaar de geteste v4-versie als herstelbasis. Stop bij een defect de uitrol.
+De vorige versie `24c1852` blokkeert bij v4 het laden en schrijven van de lijst.
+Test herstel van een kopie eerst in een apart profiel. Laat gebruikers het
 profiel en de sitegegevens intact houden. Wis of converteer de database
 niet. Corrigeer de fout op de compatibele basis en draai de browsersuite
 met volledige Git-historie. De versiewisselproef controleert de blokkade,
