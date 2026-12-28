@@ -23,7 +23,13 @@ Alle proeven gebruikten synthetische gegevens en aparte browserprofielen.
 
 ## Praktijkresultaat en vervolg
 
-Op 28 december 2026 bevestigde Stephan dat de functionaliteit van [cc14e15](https://github.com/Stephan310/SDD-leerproject/commit/cc14e15afdd8fb0f503ba1e55994ff209fe86b2f) op de Samsung en de laptop goed werkt. De visuele acceptatie van de gekozen presentatie staat nog open. Onafhankelijke eindbeoordeling inclusief gegevensbehoud en vrijgave staan open. Zie README voor herstel. Een oude voorkeur blijft kwetsbaar voor een oud tabblad zolang de overname is uitgesteld. Een export boven 10 MiB blijft onmogelijk.
+Op 28 december 2026 bevestigde Stephan dat de functionaliteit van [cc14e15](https://github.com/Stephan310/SDD-leerproject/commit/cc14e15afdd8fb0f503ba1e55994ff209fe86b2f) op de Samsung en de laptop goed werkt. Deze functionele acceptatie blijft geldig.
+
+Op 28 december 2026 keurde Stephan ook de aangepaste presentatie van [b7db8f1](https://github.com/Stephan310/SDD-leerproject/commit/b7db8f146658c39b18783b35d532b8b6207e36f7) op laptop en Samsung goed, inclusief de controle na schermvergrendeling en de begrijpelijkheid zonder kleur (3.2c).
+
+ChatGPT beoordeelde de presentatie, implementatie, gegevensbescherming bij opslag en herstel en het beschikbare testbewijs onafhankelijk. Er waren geen blokkerende bevindingen (3.3). De [drie projectcontroles](https://github.com/Stephan310/SDD-leerproject/actions/runs/52268018207) slaagden op die versie. De archiveringscommit vraagt nog een onafhankelijke eindbeoordeling vóór vrijgave.
+
+De [herstelstappen](../../../../README.md#herstel-bij-een-mislukte-software-update) zijn gecontroleerd. Sluit oude tabbladen, behoud profiel en sitegegevens en gebruik bij herstel een v4-compatibele versie op dezelfde oorsprong. Test een kopie eerst in een apart profiel. Oude software kan record 4 niet openen. Bij uitgestelde overname kan een oud tabblad de losse voorkeur nog wijzigen. Back-ups blijven onversleuteld en boven 10 MiB is volledige export onmogelijk. De beperkingen van de schermlezerproef en de onzekerheid rond de incidentele sleeptest blijven gelden.
 
 ## Hercontrole na onafhankelijke beoordeling van 904f997
 

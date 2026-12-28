@@ -17,5 +17,5 @@
 - [x] 3.2 Functionele praktijkproef op Samsung en laptop, zie [praktijkresultaat](verificatie.md#praktijkresultaat-en-vervolg).
 - [x] 3.2a Stephan gaf op 28 december 2026 na onafhankelijke beoordeling expliciet akkoord voor implementatie van de [presentatieaanvulling 185f91f](https://github.com/Stephan310/SDD-leerproject/commit/185f91f3d7a145c646ab98b3537387df303411c2).
 - [x] 3.2b Presentatie geïmplementeerd en getoetst, inclusief contrast, schermlezersemantiek en telling bij zoeken en inklappen. Zie [testbewijs](verificatie.md#presentatieaanvulling).
-- [ ] 3.2c Laat Stephan de presentatie op Samsung en laptop visueel beoordelen, ook na terugkeer uit schermvergrendeling en zonder kleur.
-- [ ] 3.3 Leg bewijs, herstelstappen en resterende risico's vast. Laat gegevensbehoud onafhankelijk beoordelen en bij twijfel deskundig toetsen. Volg vóór vrijgave de projectcontroles.
+- [x] 3.2c Laat Stephan de presentatie op Samsung en laptop visueel beoordelen, ook na terugkeer uit schermvergrendeling en zonder kleur.
+- [x] 3.3 Leg bewijs, herstelstappen en resterende risico's vast. Laat gegevensbehoud onafhankelijk beoordelen en bij twijfel deskundig toetsen. Volg vóór vrijgave de projectcontroles.
