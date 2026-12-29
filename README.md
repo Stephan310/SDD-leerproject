@@ -95,8 +95,10 @@ Sluit Edge helemaal en open dezelfde URL opnieuw in hetzelfde profiel.
 Controleer opnieuw of de twee taken en hun statussen behouden zijn en of de
 verwijderde taak wegblijft.
 
-Draai de browsertests met een draaiende server, Node.js 22 of nieuwer en
-Microsoft Edge:
+Gebruik voor ontwikkeling Node.js 24. Draai de browsertests met een draaiende
+server en Microsoft Edge (de suite vereist minimaal Node.js 22). Zie
+[Uitvoering en controles](AGENTS.md#uitvoering-en-controles) voor Chromium
+op Linux en de verplichte Edge-controle in GitHub Actions.
 
 ```powershell
 node tests/browser.mjs
@@ -108,5 +110,5 @@ Zie de [licentievermelding voor de meegeleverde OpenSpec-skills](THIRD_PARTY_NOT
 
 ## Ontwikkelmethode
 
-Dit project volgt AI-ontwikkelmethode v0.9. Zie [AGENTS.md](AGENTS.md)
+Dit project volgt AI-ontwikkelmethode v0.10. Zie [AGENTS.md](AGENTS.md)
 voor de vastgelegde methodecommit, werkwijze en controles.
