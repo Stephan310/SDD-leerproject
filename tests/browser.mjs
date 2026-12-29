@@ -3014,6 +3014,84 @@ async function checkBackups() {
   };
 
   await browserCommand('Emulation.setDeviceMetricsOverride', { width: 320, height: 720, mobile: true, deviceScaleFactor: 1 });
+  const local = () => evaluate('({...localStorage})');
+  const copyConflict = async expected => {
+    const keys = await local();
+    await evaluate(`window.downloads = 0;
+      HTMLAnchorElement.prototype.click = () => window.downloads++;
+      document.querySelector('#backup-copy').click()`);
+    await wait('!backupReview.inert');
+    assert.equal(await evaluate('window.downloads'), 0);
+    assert.match(await evaluate('backupMessage.textContent'), /gewijzigd.*Herlaad/);
+    assert.equal(await evaluate('backupReview.hidden && review === null'), true);
+    await confirm();
+    await cancel();
+    assert.deepEqual(await read(), expected);
+    assert.deepEqual(await local(), keys);
+    await reloadTab(socket);
+  };
+
+  await evaluate(`localStorage.setItem('${taskOrderKey}', 'open-first'); (${fixtureState})('write', ${JSON.stringify(state)})`);
+  await reloadTab(socket);
+  await select(empty);
+  await evaluate(`const originalGet = Storage.prototype.getItem;
+    Storage.prototype.getItem = function(key) {
+      if (key === '${taskOrderKey}') throw new DOMException('test', 'SecurityError');
+      return originalGet.call(this, key);
+    }`);
+  await copyConflict(state);
+  await select(empty);
+  const keys = await local();
+  // Het close-event volgt pas later. Een late klik mag geen herstel meer starten.
+  assert.equal(await evaluate('cancelBackup.click(); confirmRestore.click(); restoring'), false);
+  assert.deepEqual(await read(), state);
+  assert.deepEqual(await local(), keys);
+  await select(empty);
+  // Pauzeer het lezen om dubbelklikken, bevestigen en annuleren te combineren.
+  await evaluate(`window.downloads = 0;
+    HTMLAnchorElement.prototype.click = () => window.downloads++;
+    window.reads = 0;
+    const originalRead = readState;
+    readState = () => new Promise(resolve => { window.reads++; window.resumeRead = () => resolve(originalRead()); });
+    document.querySelector('#backup-copy').click();
+    document.querySelector('#backup-copy').click();
+    confirmRestore.click()`);
+  assert.equal(await evaluate('window.reads === 1 && backupReview.inert && !restoring && !saving'), true);
+  await cancel();
+  await open();
+  await evaluate('readState = originalRead; resumeRead()');
+  await read();
+  assert.deepEqual(await evaluate('[window.downloads, backupMessage.textContent, backupReview.inert]'), [0, '', false]);
+  await cancel();
+  assert.deepEqual(await read(), state);
+  assert.deepEqual(await local(), keys);
+  await reloadTab(socket);
+  await select(empty);
+  assert.deepEqual(await download('backup-copy'), source);
+  await cancel();
+  assert.deepEqual(await read(), state);
+  assert.deepEqual(await local(), keys);
+  await select(empty);
+  await evaluate(`localStorage.setItem('${taskOrderKey}', 'insertion')`);
+  await copyConflict(state);
+  await select(empty);
+  assert.deepEqual(await download('backup-copy'), { ...source, order: 'insertion' });
+  await cancel();
+  console.log('OK Veiligheidskopie blokkeert onleesbare en gewijzigde voorkeur en herleest na herstart');
+
+  await open();
+  const beforeVersions = await local();
+  for (const token of ['2.5', '2.0', '1e0', '2.00000000000000001', '3', '"2"', 'null']) {
+    const raw = JSON.stringify(empty).replace('"formatVersion":1', `"formatVersion":${token}`);
+    await evaluate(`prepareBackup(new File([${JSON.stringify(raw)}], 'versie.json'))`);
+    assert.equal(await evaluate('backupMessage.textContent'), 'Ontbrekende of niet-ondersteunde bestandsversie.', token);
+    assert.equal(await evaluate('backupReview.hidden && review === null'), true);
+  }
+  await cancel();
+  assert.deepEqual(await read(), state);
+  assert.deepEqual(await local(), beforeVersions);
+  console.log('OK Niet-ondersteunde versies zonder bevestiging of opslagwijziging');
+
   // Oude bronnen blijven leesbaar zonder migratie of wijziging bij openen.
   await browserCommand('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Amsterdam' });
   assert.equal(await evaluate("backupName(new Date('2027-04-02T22:05:00Z'))"), 'takenlijst-2027-04-03-0005.json');
@@ -3072,8 +3150,11 @@ async function checkBackups() {
   await evaluate(`(() => {
     const click = HTMLAnchorElement.prototype.click;
     HTMLAnchorElement.prototype.click = () => { throw new Error('test'); };
-    try { document.querySelector('#backup-copy').click(); } finally { HTMLAnchorElement.prototype.click = click; }
+    window.restoreClick = () => { HTMLAnchorElement.prototype.click = click; };
+    document.querySelector('#backup-copy').click();
   })()`);
+  await wait('!backupReview.inert');
+  await evaluate('restoreClick()');
   assert.match(await evaluate('backupMessage.textContent'), /mislukt/);
   assert.deepEqual((await read()).tasks, []);
   // Test de herlaadroute bij een renderfout na complete.
@@ -3111,6 +3192,8 @@ async function checkBackups() {
   await open();
   const timed = { ...source, formatVersion: 2, tasks: [task, { ...task, id: 9, deadline: '2028-02-29T08:05' }] };
   const bad = [
+    JSON.stringify(empty).replace('{', '{"format\\u0056ersion":2.5,'),
+    JSON.stringify(source).replace('"id":8', '"id":8e0'),
     JSON.stringify(timed).replace('"deadline":', '"deadline":"2028-01-01","deadline":'),
     JSON.stringify({ ...timed, formatVersion: 1 }),
     ...[null, '', '0000-01-01', '2027-02-29', '12:00', '2028-01-01T24:00', '2028-01-01T12:00Z'].map(deadline =>
@@ -3264,22 +3347,30 @@ async function checkBackups() {
   // Alleen de tijd verandert. Ook bij gelijke aantallen vervalt de oude bevestiging.
   await withSecondTab(async ([, other]) => {
     await reloadTab(other);
-    await select(source);
-    const before = await read();
-    assert.equal(before.tasks[1].deadline, '2028-02-29T08:05');
-    await evaluate(`${actions}.search('Café')`, other);
-    const expected = structuredClone(before);
-    expected.tasks[1].deadline = '2028-02-29T09:15';
-    expected.revision++;
-    await evaluate(`(async () => {
-      document.querySelector('[data-id="9"] .task-edit').click();
-      const time = document.querySelector('#edit-time');
-      time.value = '09:15';
-      time.dispatchEvent(new Event('input', { bubbles: true }));
-      document.querySelector('.task-editor-actions button[type=submit]').click();
-      await (${waitForStorage})();
-    })()`, other);
-    assert.deepEqual(await read(), expected);
+    const changeTime = async (from, to) => {
+      await select(source);
+      const before = await read();
+      assert.equal(before.tasks[1].deadline, `2028-02-29T${from}`);
+      await evaluate(`${actions}.search('Café')`, other);
+      const expected = structuredClone(before);
+      expected.tasks[1].deadline = `2028-02-29T${to}`;
+      expected.revision++;
+      await evaluate(`(async () => {
+        document.querySelector('[data-id="9"] .task-edit').click();
+        const time = document.querySelector('#edit-time');
+        time.value = '${to}';
+        time.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('.task-editor-actions button[type=submit]').click();
+        await (${waitForStorage})();
+      })()`, other);
+      assert.deepEqual(await read(), expected);
+      return expected;
+    };
+    const firstChange = await changeTime('08:05', '09:15');
+    await browserCommand('Page.bringToFront');
+    await copyConflict(firstChange);
+    await browserCommand('Page.bringToFront', {}, other);
+    const expected = await changeTime('09:15', '10:25');
     await confirm();
     assert.match(await evaluate('backupMessage.textContent'), /gewijzigd.*Herlaad/);
     assert.equal(await evaluate('backupReview.hidden && review === null'), true);
@@ -3288,7 +3379,7 @@ async function checkBackups() {
     await reloadTab(socket);
     assert.equal(await evaluate('backupDialog.open'), false);
     await select(source);
-    assert.deepEqual(await evaluate('review.current.tasks'), expected.tasks);
+    assert.deepEqual(await download('backup-copy'), { ...timed, tasks: expected.tasks });
     assert.deepEqual(await read(), expected);
     await confirm();
     assert.deepEqual(await read(), { version: 4, revision: expected.revision + 1,

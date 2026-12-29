@@ -1295,6 +1295,8 @@ function checkFields(value, fields) {
 // tokens vooraf. Alleen hoofdobject → array → record is nodig voor v1 en v2.
 function checkTokens(text) {
   const stack = [];
+  let rootKey;
+  let invalidVersionNumber = false;
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
     if (char === '{' || char === '[') {
@@ -1314,20 +1316,23 @@ function checkTokens(text) {
         const key = JSON.parse(text.slice(start, i + 1));
         if (!keys || keys.size >= 5 || keys.has(key)) throw new Error(invalidBackup);
         keys.add(key);
+        if (stack.length === 1) rootKey = key;
       }
     } else if (/[0-9]/.test(char) && /[.eE]/.test(text[i + 1] ?? '')) {
-      throw new Error(invalidBackup);
+      if (stack.length !== 1 || rootKey !== 'formatVersion') throw new Error(invalidBackup);
+      invalidVersionNumber = true;
     }
   }
+  return invalidVersionNumber;
 }
 
 async function decodeBackup(file) {
   if (file.size > backupLimit) throw new Error(oversizedBackup);
   const bytes = await file.arrayBuffer();
   const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  checkTokens(text);
+  const invalidVersionNumber = checkTokens(text);
   const data = JSON.parse(text);
-  if (![1, 2].includes(data?.formatVersion)) throw new Error(unsupportedBackup);
+  if (invalidVersionNumber || ![1, 2].includes(data?.formatVersion)) throw new Error(unsupportedBackup);
   checkFields(data, ['formatVersion', 'order', 'rubrics', 'tasks']);
   if (!Array.isArray(data.rubrics) || !Array.isArray(data.tasks)) throw new Error(invalidBackup);
   for (const rubric of data.rubrics) checkFields(rubric, ['id', 'name', 'color', 'collapsed']);
@@ -1393,6 +1398,7 @@ backupButton.addEventListener('click', () => {
   backupMessage.textContent = '';
   backupFile.value = '';
   backupReview.hidden = true;
+  backupReview.inert = false;
   backupActions.inert = false;
   backupActions.hidden = false;
   backupDialog.showModal();
@@ -1425,7 +1431,7 @@ async function prepareBackup(file) {
       downloadBackup(current);
       return;
     }
-    review = { current, incoming };
+    review = incoming;
     document.querySelector('#backup-counts').textContent =
       `Nu: ${counts(current.tasks.length, current.rubrics.length)}\n` +
       `Bestand: ${counts(incoming.tasks.size, incoming.rubrics.length)}`;
@@ -1450,27 +1456,45 @@ backupFile.addEventListener('change', () => {
   backupFile.value = '';
   if (file) prepareBackup(file);
 });
-document.querySelector('#backup-copy').addEventListener('click', () => {
+function invalidateReview() {
+  review = null;
+  backupReview.hidden = true;
+  backupMessage.textContent = staleBackup;
+}
+
+document.querySelector('#backup-copy').addEventListener('click', async () => {
+  if (!backupDialog.open || !review || saving || backupReview.inert) return;
+  const session = backupSession;
+  backupReview.inert = true;
+  backupMessage.textContent = 'Lijst controleren…';
+  let current;
   try {
-    downloadBackup(review.current);
+    current = await backupSnapshot();
+  } catch {
+    if (backupDialog.open && session === backupSession) invalidateReview();
+    return;
+  } finally {
+    if (session === backupSession) backupReview.inert = false;
+  }
+  if (!backupDialog.open || session !== backupSession) return;
+  try {
+    downloadBackup(current);
   } catch {
     backupMessage.textContent = 'Download mislukt. Controleer de opslag en probeer opnieuw.';
   }
 });
 
 confirmRestore.addEventListener('click', async () => {
-  if (!review || saving || restoring) return;
+  if (!backupDialog.open || !review || saving || backupReview.inert) return;
   restoring = saving = true;
   cancelBackup.disabled = true;
   backupReview.inert = true;
   backupMessage.textContent = 'Terugzetten…';
   let result;
   try {
-    result = await writeState(null, null, review.incoming);
+    result = await writeState(null, null, review);
     if (!result?.next) {
-      review = null;
-      backupReview.hidden = true;
-      backupMessage.textContent = staleBackup;
+      invalidateReview();
       return;
     }
     adoptState(result.next);
