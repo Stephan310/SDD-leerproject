@@ -580,3 +580,62 @@ main { container-type: inline-size; }
   font: inherit;
 }
 .deadline-fields :focus-visible { outline: 3px solid #254a71; outline-offset: 2px; }
+
+.deadline-counts button, #show-all {
+  min-height: 44px;
+  min-width: 44px;
+  max-width: 100%;
+  border-color: transparent;
+  touch-action: manipulation;
+}
+.deadline-counts [aria-pressed="true"] {
+  border-color: currentColor;
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+#selection:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  font-weight: 600;
+}
+.deadline-counts :focus-visible, #show-all:focus-visible {
+  outline: 3px solid #254a71;
+  outline-offset: 2px;
+}
+
+.undo-choice, #undo-panel:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  align-items: center;
+  margin-top: .75rem;
+}
+#undo-time { font-variant-numeric: tabular-nums; }
+#undo-duration, #undo {
+  font: inherit;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+#undo-notice {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+#undo-notice:has(#undo-panel:not([hidden])) {
+  min-width: 0;
+  border: 1px solid #65758a;
+  border-radius: .5rem;
+  margin-top: .75rem;
+  padding: .6rem;
+  background: white;
+}
+#undo-status {
+  margin: 0;
+  max-height: 15vh;
+  overflow: auto;
+}
+#undo:focus-visible, #undo-duration:focus-visible {
+  outline: 3px solid #254a71;
+  outline-offset: 2px;
+}

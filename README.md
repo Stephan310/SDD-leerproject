@@ -35,6 +35,56 @@ ook tijdens zoeken en bij ingeklapte rubrieken. Elke open taak telt hoogstens
 blijft de datum staan en vervalt de waarschuwing. Bij heropenen telt de
 taak weer mee. De app verstuurt geen meldingen buiten de lijst.
 
+## Filteren en zoeken
+
+Kies **Verlopen**, **Vandaag** of **Morgen** om alleen de open taken in
+die categorie te zien. De gemarkeerde knop en de tekst **Actief** laten
+zien welke keuze geldt. Kies dezelfde knop opnieuw om de categorie te
+wissen. Ook een knop met nul taken werkt. De aantallen op de knoppen
+blijven gelden voor de hele lijst.
+
+Via het vergrootglas zoek je binnen de selectie. Elk woord moet voorkomen
+in de omschrijving of de rubrieknaam. Het resultaat en de aantallen per
+rubriek tellen alleen treffers. **Wissen** en **Sluiten** behouden de
+deadlinekeuze. **Alle taken** beëindigt beide filters, ook bij nul treffers.
+
+Rubrieken met treffers gaan tijdelijk open. Hun opgeslagen stand blijft
+bewaard. In **Rubrieken beheren** zie je alle rubrieken. De gekozen
+taakvolgorde blijft gelden. Wis de filters om handmatig te ordenen.
+Gebruik de plus bij een zichtbare rubriek om daar toe te voegen.
+
+De selectie volgt de lokale klok en verandert direct na opslaan.
+Zo verdwijnt een afgevinkte taak uit Vandaag. Rond een open formulier
+eerst af of annuleer het om van filter te wisselen. Ook als de deadline
+ondertussen verstrijkt, blijft het formulier beschikbaar.
+
+## Verwijderen ongedaan maken
+
+Verwijderen bewaart de wijziging meteen. Kies bij een vergissing
+**Ongedaan maken** in de melding. Met het toetsenbord kom je er na
+verwijderen met één Tab en herstel je met Enter. Alleen de laatste
+geslaagde verwijdering van één taak komt in aanmerking.
+
+- Standaard heb je 10 seconden. Kies vooraf onder de lijst bij
+  **Hersteltijd na verwijderen** eventueel 100 seconden.
+- De tijd pauzeert met de aanwijzer of toetsenbordfocus op de melding.
+  In een verborgen tabblad loopt de tijd door. Tijdens invoer, beheer,
+  back-up en opslaan is herstel tijdelijk geblokkeerd en loopt de tijd door.
+- De taak keert met dezelfde gegevens terug in de oorspronkelijke
+  rubriek. De app gebruikt de vorige en volgende taak als herkenningspunt.
+  Zijn beide weg of staan ze omgekeerd, dan komt de taak achteraan.
+  Andere wijzigingen blijven behouden. De huidige filters blijven gelden.
+- Een andere tab kan de lijst intussen hebben gewijzigd. Bij een conflict
+  stopt herstel. Controleer na herladen de bewaarde lijst. Ook bij een
+  verdwenen rubriek of bezet taaknummer weigert de app herstel.
+  Bij een gewone schrijffout kun je binnen de resterende tijd opnieuw proberen.
+
+Na herladen of opnieuw openen start je zonder filters en herstelknop,
+met de standaardtermijn. Er is geen prullenbak. Rubrieken verwijderen
+kun je hiermee niet terugdraaien. Een back-up bevat de opgeslagen lijst
+zonder herstelgegevens. Een geslaagde volledige vervanging wist ook het
+tijdelijke aanbod en beide filters.
+
 ## Back-up maken en terugzetten
 
 Kies onder de lijst **Back-up**. Rond een open bewerking eerst af of annuleer
@@ -75,6 +125,13 @@ doorwerken. Heropen de app zodra de voorkeur weer leesbaar is. Tot die
 is overgenomen kan een oud tabblad de losse voorkeur nog wijzigen.
 Een bewuste nieuwe keuze legt de voorkeur direct vast. Bij een onleesbare
 voorkeur zijn back-up en herstel geblokkeerd.
+
+Bij een defect in deadlinefilters of taakherstel is `f38c2b8` de
+v4-compatibele herstelbasis. Stop verdere wijzigingen. Controleer in een
+apart profiel de inhoud en export vóór en na de versiewissel, inclusief
+taaknummers, volgorde, deadlines en voorkeur. Terugkeer naar deze versie
+herstelt geen eerder verwijderde gegevens. Vervang een lijst alleen na
+vergelijking en expliciet akkoord wegens mogelijk verlies van latere wijzigingen.
 
 Bewaar de geteste v4-versie als herstelbasis. Stop bij een defect de uitrol.
 De vorige versie `24c1852` blokkeert bij v4 het laden en schrijven van de lijst.
