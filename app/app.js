@@ -59,7 +59,6 @@ let category = '';
 const showAll = document.querySelector('#show-all');
 const summary = document.querySelector('#deadline-summary');
 const filtered = () => Boolean(category || query.trim());
-const filterFocus = () => summary.querySelector('[aria-pressed="true"]') ?? searchField;
 
 let orderingTasks = false;
 let loadFailed = false;
@@ -507,6 +506,18 @@ toggleTaskOrdering.addEventListener('click', () => {
   toggleTaskOrdering.focus();
 });
 
+// Een open formulier blokkeert de filters en kan buiten de treffers staan.
+function filterFocus() {
+  if (activeEdit) {
+    return dailyView.querySelector('.edit-conflict button:enabled') ??
+      dailyView.querySelector('.task-editor [aria-invalid="true"]:enabled') ??
+      dailyView.querySelector('#edit-task-description');
+  }
+  if (activeAdd) return form.querySelector('[aria-invalid="true"]:enabled') ?? description;
+  if (rubricEdit) return rubricNameField.hidden ? cancelRubric : rubricName;
+  return summary.querySelector('[aria-pressed="true"]') ?? searchField;
+}
+
 function finishTaskEdit(taskId) {
   activeEdit = null;
   renderTasks();
@@ -622,7 +633,7 @@ function refreshDeadlines(now = new Date()) {
     const row = focused.closest('#tasks li');
     const selector = row && (focused.matches('input') ? '.task-check input' : focused.matches('.task-edit') ? '.task-edit' : '.task-remove');
     const rubric = focused.closest('.rubric');
-    renderTasks(labels);
+    renderTasks({ clockLabels: labels });
     if (!focused.isConnected && rubric) {
       const replacement = row ? list.querySelector(`li[data-id="${row.dataset.id}"] ${selector}`)
         : list.querySelector(`[data-rubric-id="${CSS.escape(rubric.dataset.rubricId)}"] .task-add`);
@@ -801,8 +812,8 @@ function createTaskEditor(taskId) {
     })) {
       edit.feedback = feedback.textContent;
       if (refreshedConflict) {
-        renderTasks();
-        list.querySelector('.edit-conflict button:not(:disabled)')?.focus();
+        renderTasks({ rebuildEditor: true });
+        filterFocus().focus();
       } else {
         (overwrite ? own : field).focus();
       }
@@ -856,7 +867,7 @@ function moveConnected(parent, element, before = null) {
   else parent.insertBefore(element, before);
 }
 
-function renderTasks(clockLabels) {
+function renderTasks({ clockLabels, rebuildEditor = false } = {}) {
   updateOffer();
   cancelTaskDrag();
   const unavailable = loadFailed || activeEdit !== null || activeAdd !== null || rubricEdit !== null;
@@ -878,7 +889,8 @@ function renderTasks(clockLabels) {
   description.disabled = loadFailed || rubricEdit !== null;
   addButton.disabled = description.disabled;
   if (list.contains(undoNotice)) moveConnected(dailyView, undoNotice, list);
-  const editor = clockLabels && activeEdit ? dailyView.querySelector('.task-editor') : null;
+  // Behoud invoer, cursor en veldvalidatie. Alleen een nieuw conflict vraagt nieuwe bediening.
+  const editor = activeEdit && !rebuildEditor ? dailyView.querySelector('.task-editor') : null;
   if (editor) moveConnected(dailyView, editor, list);
   else dailyView.querySelector(':scope > .task-editor')?.remove();
   if (form.parentElement !== dailyView) moveConnected(dailyView, form, list);
@@ -1228,7 +1240,7 @@ function createTaskRow(task, previous, next, orderingDisabled) {
     renderTasks();
     const target = neighbors.map(item => list.querySelector(`li[data-id="${item.dataset.id}"] .task-remove:enabled`)).find(Boolean) ||
       list.querySelector(`[data-rubric-id="${CSS.escape(task.rubricId)}"] .task-add:enabled`) ||
-      dailyView.querySelector('.task-editor input:enabled, #task-form:not([hidden]) #description:enabled') || filterFocus();
+      filterFocus();
     target.focus();
     offerRecovery(removed, target);
   });

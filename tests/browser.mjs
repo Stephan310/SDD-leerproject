@@ -2052,6 +2052,8 @@ async function runBrowserSuite() {
   await checkCombinedRecovery();
   await checkSelections();
   await checkOffer();
+  await checkFilteredEditFocus();
+  await checkFormFocus();
   await checkRecoveryConflicts();
   await checkRecoveryPosition();
   await checkRecoveryBackup();
@@ -2773,6 +2775,115 @@ const deleted = { ...reference, revision: 21, tasks: [bel, mail] };
 const restored = { ...reference, revision: 22 };
 const post = { ...reference, revision: 23, tasks: [bel, secondBel, { ...mail, description: 'Post' }] };
 const competing = { ...reference, revision: 22, tasks: [bel, { ...mail, completed: true }] };
+
+async function checkFormFocus() {
+  await check('T28 validatiefout blijft bij afvinken buiten de treffers', async ({ fixture, inputValue, open }) => {
+    await fixture('write', inputValue);
+    const { doc, clock, toggle } = await open();
+    const get = selector => doc.querySelector(selector);
+    clock('2027-04-03T09:00');
+    get('button[data-status=Vandaag]').click();
+    get('.task-edit').click();
+    get('#edit-date').value = '';
+    get('#edit-time').value = '12:30';
+    get('#edit-time').dispatchEvent(new Event('input', { bubbles: true }));
+    get('.task-editor').requestSubmit();
+    const before = doc.activeElement.id;
+    get('.task-check input').focus();
+    await toggle(0);
+    return [before, doc.activeElement.id, get('#edit-date').getAttribute('aria-invalid'),
+      get('#edit-time').value, get('.task-editor .deadline-fields p').hidden, (await fixture()).tasks[0]];
+  }, ['edit-date', 'edit-date', 'true', '12:30', false, { ...bel, completed: true }], reference);
+
+  await check('T28 klokgrens met toevoegen en focus op een verdwijnende rij', async ({ fixture, inputValue, open }) => {
+    await fixture('write', inputValue);
+    const { doc, clock, search } = await open();
+    clock('2027-04-03T23:59:58');
+    search('bel');
+    doc.querySelector('button[data-status=Vandaag]').click();
+    doc.querySelector('.task-add').click();
+    doc.querySelector('#description').value = 'Concept';
+    doc.querySelector('.task-check input').focus();
+    clock('2027-04-04T00:00:00');
+    return [doc.activeElement.id, doc.activeElement.value, doc.querySelector('#task-search').value, await fixture()];
+  }, ['description', 'Concept', 'bel', reference], reference);
+}
+
+async function checkFilteredEditFocus() {
+  const key = async (key, code, windowsVirtualKeyCode, modifiers = 0) => {
+    const input = { key, code, windowsVirtualKeyCode, modifiers };
+    const text = code === 'Enter' ? '\r' : code === 'Space' ? ' ' : undefined;
+    await browserCommand('Input.dispatchKeyEvent', { ...input, type: text ? 'keyDown' : 'rawKeyDown', text });
+    await browserCommand('Input.dispatchKeyEvent', { ...input, type: 'keyUp' });
+    await evaluate(`(${waitForStorage})()`);
+  };
+  const focus = () => evaluate(`document.activeElement.id ||
+    (document.activeElement.matches('.edit-conflict button') ? document.activeElement.textContent : document.activeElement.tagName)`);
+  const completed = { ...bel, completed: true };
+  const saved = { ...completed, description: 'Andere versie' };
+  const changed = { ...reference, revision: 22, tasks: [saved, secondBel, mail] };
+  const observed = [];
+  for (const method of ['muis', 'spatie']) {
+    await evaluate(`(${fixtureState})('write', ${JSON.stringify(reference)})`);
+    await reloadTab(socket);
+    const point = await evaluate(`(() => {
+      const page = (${browserActions})(document, ${waitForStorage});
+      page.clock('2027-04-03T09:00');
+      document.querySelector('button[data-status=Vandaag]').click();
+      document.querySelector('.task-edit').click();
+      const field = document.activeElement;
+      field.value = 'Mijn concept';
+      field.dispatchEvent(new Event('input'));
+      const check = document.querySelector('.task-check input');
+      if ('${method}' === 'spatie') check.focus();
+      check.scrollIntoView({ block: 'center' });
+      const rect = check.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    })()`);
+    if (method === 'muis') {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await browserCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+      }
+      await evaluate(`(${waitForStorage})()`);
+    } else await key(' ', 'Space', 32);
+    const afterCheck = await focus();
+    assert.deepEqual(await evaluate(`[list.querySelectorAll('li').length, document.querySelector('#edit-task-description').value,
+      !!list.querySelector('.task-editor'), document.querySelector('[aria-pressed=true]').disabled, category]`),
+      [2, 'Mijn concept', false, true, 'Vandaag']);
+    assert.deepEqual(await evaluate(`(${fixtureState})()`), { ...reference, revision: 21, tasks: [completed, secondBel, mail] });
+    await withSecondTab(async ([first, second]) => {
+      await reloadTab(second);
+      await evaluate(`(async () => {
+        document.querySelector('[data-id="7"] .task-edit').click();
+        const field = document.querySelector('#edit-task-description');
+        field.value = 'Andere versie';
+        field.dispatchEvent(new Event('input'));
+        field.form.requestSubmit();
+        await (${waitForStorage})();
+      })()`, second);
+      await browserCommand('Page.bringToFront', {}, first);
+      await evaluate(`document.querySelector('.task-editor-actions [type=submit]').focus()`);
+      await key('Enter', 'Enter', 13);
+      const afterConflict = await focus();
+      observed.push([method, afterCheck, afterConflict]);
+      assert.match(await evaluate("document.querySelector('[data-conflict=stored]').textContent"), /Andere versie/);
+      assert.match(await evaluate("document.querySelector('[data-conflict=draft]').textContent"), /Mijn concept/);
+      assert.deepEqual(await evaluate(`(${fixtureState})()`), changed);
+    });
+  }
+  assert.deepEqual(observed, [
+    ['muis', 'edit-task-description', 'Opgeslagen tekst behouden'],
+    ['spatie', 'edit-task-description', 'Opgeslagen tekst behouden'],
+  ], 'Focus na afvinken en na conflict buiten de treffers');
+  await key('Tab', 'Tab', 9);
+  assert.equal(await focus(), 'Eigen concept opslaan');
+  await key('Tab', 'Tab', 9, 8);
+  assert.equal(await focus(), 'Opgeslagen tekst behouden');
+  await key('Enter', 'Enter', 13);
+  assert.equal(await evaluate('document.activeElement.dataset.status'), 'Vandaag');
+  assert.deepEqual(await evaluate(`(${fixtureState})()`), changed);
+  console.log('OK T28 focus na afvinken en conflict buiten Vandaag, muis, spatie, Tab, Shift+Tab en Enter');
+}
 
 async function checkRecoveryConflicts() {
   await withSecondTab(async ([first, second]) => {
