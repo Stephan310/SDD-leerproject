@@ -55,6 +55,11 @@ let importedValues;
 let initialOrder = 'insertion';
 let displayOrder = 'insertion';
 let query = '';
+let category = '';
+const showAll = document.querySelector('#show-all');
+const summary = document.querySelector('#deadline-summary');
+const filtered = () => Boolean(category || query.trim());
+
 let orderingTasks = false;
 let loadFailed = false;
 let saving = false;
@@ -164,12 +169,26 @@ function writeState(change, editCheck, restore) {
     let result;
     transaction.oncomplete = () => resolve(result);
     transaction.onabort = () => reject(transaction.error ?? new Error('Opslagtransactie afgebroken'));
-    const request = store.get(stateKey);
+    let request;
+    try {
+      request = store.get(stateKey);
+    } catch (error) {
+      if (offer) blockUnreadable();
+      throw error;
+    }
+    request.onerror = () => { if (offer) blockUnreadable(); };
     request.onsuccess = () => {
       try {
         const stored = request.result;
         const current = stored === undefined ? importedState : stored;
-        const parsed = parseState(current);
+        let parsed;
+        try {
+          if (stored === undefined && expectedRevision !== null) throw new Error('Lijst verdwenen');
+          parsed = parseState(current);
+        } catch (error) {
+          if (offer) blockUnreadable();
+          throw error;
+        }
         if (stored === undefined && importedValues.some(([key, raw]) => localStorage.getItem(key) !== raw)) return;
         if ((stored === undefined ? null : stored.revision) !== expectedRevision) {
           if (editCheck && (editCheck.revision !== undefined || !sameTask(parsed.tasks.get(editCheck.task.id), editCheck.task))) {
@@ -218,24 +237,45 @@ function adoptState(state) {
   loadTaskOrder();
 }
 
+function blockUnreadable() {
+  clearOffer('Herstel geweigerd. Lijst niet leesbaar. Herlaad de app.');
+  loadFailed = true;
+  taskOrder.disabled = true;
+  renderTasks();
+}
+
 async function saveState(change, failureMessage = storageError, editCheck, revisionMessage = conflictMessage) {
   if (loadFailed || saving) return false;
   saving = true;
   list.setAttribute('aria-busy', 'true');
+  updateOffer();
   try {
     const result = await writeState(change, editCheck);
     if (result?.next) {
-      adoptState(result.next);
+      try {
+        adoptState(result.next);
+      } catch {
+        // De bevestigde transactie mag bij een weergavefout niet opnieuw worden uitgevoerd.
+        loadFailed = true;
+        clearOffer();
+        location.reload();
+        return false;
+      }
+      if (offer && !rubrics.some(r => r.id === offer.task.rubricId)) {
+        clearOffer('Herstel vervallen. De oorspronkelijke rubriek is verwijderd.');
+      }
       storageError.hidden = true;
       return true;
     }
     if (result?.unchanged) return false;
+    clearOffer('Herstel vervallen door een opslagconflict. Herlaad de lijst.');
     if (result?.conflict) editCheck.onConflict(result.conflict);
     failureMessage.textContent = revisionMessage;
   } catch {
     failureMessage.textContent = storageErrorMessage;
   } finally {
     saving = false;
+    updateOffer();
     list.removeAttribute('aria-busy');
   }
   failureMessage.hidden = false;
@@ -274,13 +314,18 @@ function updateSearch(value) {
   }
   query = value;
   searchField.value = value;
-  if (query.trim()) {
+  if (filtered()) {
     orderingTasks = false;
     taskPosition.textContent = '';
   }
   renderTasks();
 }
 
+showAll.addEventListener('click', () => {
+  if (saving || showAll.disabled) return;
+  category = '';
+  closeSearch.click();
+});
 openSearch.addEventListener('click', () => {
   searchPanel.hidden = false;
   openSearch.setAttribute('aria-expanded', 'true');
@@ -318,7 +363,7 @@ function tasksInDisplayOrder(members) {
 }
 
 async function moveTaskWithinRubric(taskId, targetId, placement) {
-  if (query.trim() || activeAdd || activeEdit || rubricEdit || taskId === targetId ||
+  if (filtered() || activeAdd || activeEdit || rubricEdit || taskId === targetId ||
       (placement !== 'before' && placement !== 'after')) return false;
 
   const order = displayOrder;
@@ -461,13 +506,26 @@ toggleTaskOrdering.addEventListener('click', () => {
   toggleTaskOrdering.focus();
 });
 
+// Een open formulier blokkeert de filters en kan buiten de treffers staan.
+function filterFocus() {
+  if (activeEdit) {
+    return dailyView.querySelector('.edit-conflict button:enabled') ??
+      dailyView.querySelector('.task-editor [aria-invalid="true"]:enabled') ??
+      dailyView.querySelector('#edit-task-description');
+  }
+  if (activeAdd) return form.querySelector('[aria-invalid="true"]:enabled') ?? description;
+  if (rubricEdit) return rubricNameField.hidden ? cancelRubric : rubricName;
+  return summary.querySelector('[aria-pressed="true"]') ?? searchField;
+}
+
 function finishTaskEdit(taskId) {
   activeEdit = null;
   renderTasks();
   const pencil = list.querySelector(`li[data-id="${taskId}"] .task-edit`);
-  if (!pencil && query.trim()) {
-    if (tasks.has(taskId)) searchStatus.textContent += ' De taak valt buiten de zoekresultaten.';
-    searchField.focus();
+  if (!pencil && filtered()) {
+    if (tasks.has(taskId)) searchStatus.textContent += category
+      ? ' De taak valt buiten de selectie.' : ' De taak valt buiten de zoekresultaten.';
+    filterFocus().focus();
   } else {
     (pencil ?? list.querySelector('.task-add'))?.focus();
   }
@@ -512,7 +570,16 @@ function deadlineText(value) {
 }
 
 function deadlineLabel(status, count) {
-  const label = document.createElement('span');
+  const label = document.createElement(count === undefined ? 'span' : 'button');
+  if (count !== undefined) {
+    label.type = 'button';
+    label.addEventListener('click', () => {
+      if (saving || label.disabled) return;
+      category = category === status ? '' : status;
+      updateSearch(query);
+      label.focus();
+    });
+  }
   label.className = 'deadline-label';
   label.dataset.status = status;
   label.textContent = count === undefined ? status : status + ' ' + count;
@@ -520,7 +587,7 @@ function deadlineLabel(status, count) {
 }
 
 let deadlineTimer;
-function refreshDeadlines(now = new Date()) {
+function classifyDeadlines(now) {
   clearTimeout(deadlineTimer);
   if (loadFailed || !tasks) return;
   const today = localDay(now);
@@ -539,6 +606,46 @@ function refreshDeadlines(now = new Date()) {
     if (Object.hasOwn(counts, label)) counts[label]++;
     labels.set(task.id, label);
   }
+  if (!summary.children.length) {
+    const title = document.createElement('strong');
+    title.textContent = 'Deadlines t/m morgen';
+    const group = document.createElement('span');
+    group.className = 'deadline-counts';
+    for (const status of Object.keys(counts)) group.append(' ', deadlineLabel(status, 0));
+    summary.append(title, group);
+  }
+  for (const button of summary.querySelectorAll('button')) {
+    const status = button.dataset.status;
+    const value = status + ' ' + counts[status];
+    if (button.textContent !== value) button.textContent = value;
+    button.setAttribute('aria-pressed', String(category === status));
+  }
+  deadlineTimer = setTimeout(() => refreshDeadlines(), Math.max(1, next - Date.now()));
+  return labels;
+}
+
+let lastLabels = new Map();
+function refreshDeadlines(now = new Date()) {
+  if (loadFailed || !tasks) return;
+  const labels = classifyDeadlines(now);
+  if (category && [...tasks.keys()].some(id => (lastLabels.get(id) === category) !== (labels.get(id) === category))) {
+    const focused = document.activeElement;
+    const row = focused.closest('#tasks li');
+    const selector = row && (focused.matches('input') ? '.task-check input' : focused.matches('.task-edit') ? '.task-edit' : '.task-remove');
+    const rubric = focused.closest('.rubric');
+    renderTasks({ clockLabels: labels });
+    if (!focused.isConnected && rubric) {
+      const replacement = row ? list.querySelector(`li[data-id="${row.dataset.id}"] ${selector}`)
+        : list.querySelector(`[data-rubric-id="${CSS.escape(rubric.dataset.rubricId)}"] .task-add`);
+      (replacement ?? filterFocus()).focus();
+    }
+  } else {
+    updateBadges(labels);
+  }
+}
+
+function updateBadges(labels) {
+  lastLabels = labels;
   for (const element of list.querySelectorAll('.deadline')) {
     const id = Number(element.closest('li').dataset.id);
     const label = labels.get(id) ?? '';
@@ -552,18 +659,6 @@ function refreshDeadlines(now = new Date()) {
       element.append(date);
     }
   }
-  const summary = document.querySelector('#deadline-summary');
-  const signature = Object.values(counts).join(',');
-  if (summary.dataset.counts !== signature) {
-    const title = document.createElement('strong');
-    title.textContent = 'Deadlines t/m morgen';
-    const labels = document.createElement('span');
-    labels.className = 'deadline-counts';
-    for (const [status, count] of Object.entries(counts)) labels.append(' ', deadlineLabel(status, count));
-    summary.replaceChildren(title, labels);
-    summary.dataset.counts = signature;
-  }
-  deadlineTimer = setTimeout(() => refreshDeadlines(), Math.max(1, next - Date.now()));
 }
 for (const event of ['focus', 'pageshow', 'visibilitychange']) {
   window.addEventListener(event, () => refreshDeadlines());
@@ -698,7 +793,7 @@ function createTaskEditor(taskId) {
       if (moving) {
         if (!current.rubrics.some((rubric) => rubric.id === rubricId)) throw new Error('De doelrubriek bestaat niet meer');
         current.tasks.delete(taskId);
-        if (!query.trim()) expandRubric(current, rubricId);
+        if (!filtered()) expandRubric(current, rubricId);
       }
       current.tasks.set(taskId, {
         ...task, description: !overwrite && draft === base.description ? task.description : draft,
@@ -717,8 +812,8 @@ function createTaskEditor(taskId) {
     })) {
       edit.feedback = feedback.textContent;
       if (refreshedConflict) {
-        renderTasks();
-        list.querySelector('.edit-conflict button:not(:disabled)')?.focus();
+        renderTasks({ rebuildEditor: true });
+        filterFocus().focus();
       } else {
         (overwrite ? own : field).focus();
       }
@@ -766,11 +861,22 @@ function expandRubric(current, rubricId) {
     rubric.id === rubricId ? { ...rubric, collapsed: false } : rubric);
 }
 
-function renderTasks() {
+// Houd bij klokwisselingen het echte invoerelement verbonden, ook buiten de treffers.
+function moveConnected(parent, element, before = null) {
+  if (parent.moveBefore && element.isConnected) parent.moveBefore(element, before);
+  else parent.insertBefore(element, before);
+}
+
+function renderTasks({ clockLabels, rebuildEditor = false } = {}) {
+  updateOffer();
   cancelTaskDrag();
   const unavailable = loadFailed || activeEdit !== null || activeAdd !== null || rubricEdit !== null;
   toggleTaskOrdering.textContent = orderingTasks ? 'Klaar' : 'Volgorde wijzigen';
-  const searching = Boolean(query.trim());
+  const searching = filtered();
+  const labels = clockLabels ?? classifyDeadlines(new Date());
+  document.querySelector('#selection').hidden = !searching;
+  document.querySelector('#active-filter').textContent = category ? 'Actief: ' + category : '';
+  for (const control of [showAll, ...summary.querySelectorAll('button')]) control.disabled = unavailable;
   for (const control of [openSearch, searchField, clearSearch, closeSearch]) {
     control.disabled = unavailable;
   }
@@ -782,7 +888,12 @@ function renderTasks() {
   addRubric.disabled = unavailable;
   description.disabled = loadFailed || rubricEdit !== null;
   addButton.disabled = description.disabled;
-  if (form.parentElement !== dailyView) dailyView.append(form);
+  if (list.contains(undoNotice)) moveConnected(dailyView, undoNotice, list);
+  // Behoud invoer, cursor en veldvalidatie. Alleen een nieuw conflict vraagt nieuwe bediening.
+  const editor = activeEdit && !rebuildEditor ? dailyView.querySelector('.task-editor') : null;
+  if (editor) moveConnected(dailyView, editor, list);
+  else dailyView.querySelector(':scope > .task-editor')?.remove();
+  if (form.parentElement !== dailyView) moveConnected(dailyView, form, list);
   form.hidden = activeAdd === null;
   list.replaceChildren();
   list.hidden = loadFailed;
@@ -793,7 +904,7 @@ function renderTasks() {
   const grouped = new Map(rubrics.map((rubric) => [rubric.id, []]));
   for (const task of tasks.values()) grouped.get(task.rubricId).push(task);
 
-  const words = searching ? query.trim().toLowerCase().split(/\s+/) : [];
+  const words = query.trim().toLowerCase().match(/\S+/g) ?? [];
   let found = 0;
   for (const rubric of rubrics) {
     let members = grouped.get(rubric.id);
@@ -801,10 +912,11 @@ function renderTasks() {
       const name = rubric.name.toLowerCase();
       const remaining = words.filter(word => !name.includes(word));
       members = members.filter(task => {
+        if (category && labels.get(task.id) !== category) return false;
         const text = task.description.toLowerCase();
         return remaining.every(word => text.includes(word));
       });
-      if (!members.length && activeAdd?.rubricId !== rubric.id) continue;
+      if (!members.length) continue;
       found += members.length;
     }
     const section = document.createElement('section');
@@ -880,15 +992,174 @@ function renderTasks() {
     for (const [index, task] of displayed.entries()) {
       rows.append(createTaskRow(task, displayed[index - 1], displayed[index + 1], unavailable));
     }
-    section.append(header);
-    if (adding) section.append(form);
-    section.append(rows);
+    section.append(header, rows);
     list.append(section);
+    if (adding) moveConnected(section, form, rows);
   }
-  const message = found === 0 ? '0 taken gevonden. Probeer een andere zoekopdracht.'
+  if (activeEdit) {
+    const row = list.querySelector(`li[data-id="${activeEdit.taskId}"]`);
+    moveConnected(row ?? dailyView, editor || createTaskEditor(activeEdit.taskId), row ? null : list);
+  }
+  const noHits = category ? '0 taken gevonden. Kies een ander filter.' : '0 taken gevonden. Probeer een andere zoekopdracht.';
+  const message = found === 0 ? noHits
     : found === 1 ? '1 taak gevonden.' : `${found} taken gevonden.`;
-  refreshDeadlines();
+  updateBadges(labels);
   searchStatus.textContent = searching ? message : '';
+}
+
+// Alleen de verwijderde taak en haar directe buren blijven tijdelijk beschikbaar.
+const undoNotice = document.querySelector('#undo-notice');
+const undoPanel = document.querySelector('#undo-panel');
+const undoStatus = document.querySelector('#undo-status');
+const undoTime = document.querySelector('#undo-time');
+const undoDuration = document.querySelector('#undo-duration');
+let offer = null;
+
+function clearOffer(message = '') {
+  if (!offer) return;
+  const { button, timer, target } = offer;
+  offer = null;
+  clearTimeout(timer);
+  if (document.activeElement === button) {
+    (target?.isConnected ? target : openSearch).focus();
+  }
+  button.remove();
+  undoPanel.hidden = true;
+  undoTime.textContent = '';
+  undoStatus.textContent = message;
+}
+
+function updateOffer() {
+  if (!offer || offer.pending) return;
+  const current = offer;
+  clearTimeout(current.timer);
+  const now = performance.now();
+  const wall = Date.now();
+  // Achtergrondtijd blijft meetellen, ook als de monotone klok tijdens slaap stilstaat.
+  if (!current.paused) {
+    const elapsed = current.hidden ? Math.max(now - current.start, wall - current.wall) : now - current.start;
+    current.remaining -= elapsed;
+    if (current.remaining <= 0 || current.hidden && wall < current.wall) {
+      clearOffer('De hersteltermijn is verstreken.');
+      return;
+    }
+  }
+  current.start = now;
+  current.wall = wall;
+  current.hidden = document.hidden;
+  const blocked = saving || loadFailed || activeAdd || activeEdit || rubricEdit || !management.hidden || backupDialog.open;
+  current.button.disabled = Boolean(blocked);
+  current.paused = !blocked && !document.hidden &&
+    (undoNotice.contains(document.activeElement) || current.hover);
+  undoTime.textContent = Math.ceil(current.remaining / 1000) + ' s' +
+    (current.paused ? ' · gepauzeerd' : blocked ? ' · tijdelijk niet beschikbaar' : '');
+  if (!current.paused) {
+    current.timer = setTimeout(() => {
+      if (current === offer) updateOffer();
+    }, Math.min(1000, current.remaining));
+  }
+}
+
+undoNotice.addEventListener('pointerenter', event => {
+  if (offer && event.pointerType !== 'touch') {
+    offer.hover = true;
+    updateOffer();
+  }
+});
+undoNotice.addEventListener('pointerleave', () => {
+  if (offer) offer.hover = false;
+  updateOffer();
+});
+undoNotice.addEventListener('focusin', updateOffer);
+undoNotice.addEventListener('focusout', () => queueMicrotask(updateOffer));
+document.addEventListener('visibilitychange', updateOffer);
+window.addEventListener('pagehide', () => clearOffer());
+document.addEventListener('keydown', event => {
+  if (event.key === 'Tab' && !event.shiftKey && offer && event.target === offer.target && !offer.button.disabled) {
+    event.preventDefault();
+    offer.button.focus();
+  }
+});
+
+function offerRecovery(removed, target) {
+  clearOffer();
+  const button = document.createElement('button');
+  button.id = 'undo';
+  button.type = 'button';
+  button.textContent = 'Ongedaan maken';
+  const seconds = Number(undoDuration.value);
+  const current = { ...removed, target, button, remaining: seconds * 1000, start: performance.now(),
+    wall: Date.now(), hidden: document.hidden };
+  offer = current;
+  button.addEventListener('click', () => recoverTask(current));
+  // Toon de knop bij het focusdoel zonder andere bediening te bedekken.
+  const row = target.closest('li');
+  const header = target.closest('.rubric-header');
+  if (row) row.append(undoNotice);
+  else if (header) header.after(undoNotice);
+  else if (target === searchField) searchPanel.after(undoNotice);
+  else if (target.closest('#deadline-summary')) summary.after(undoNotice);
+  undoPanel.prepend(button);
+  undoPanel.hidden = false;
+  undoStatus.textContent = `Verwijderd uit ${removed.name}: ${removed.task.description}. Ongedaan maken binnen ${seconds} seconden.`;
+  updateOffer();
+  undoNotice.scrollIntoView({ block: 'nearest' });
+}
+
+function insertRemoved(state, removed) {
+  const { task, before, after } = removed;
+  if (state.tasks.has(task.id) || !state.rubrics.some(item => item.id === task.rubricId)) {
+    clearOffer('Herstel geweigerd. Taaknummer bezet of rubriek verdwenen. Herlaad de lijst.');
+    return null;
+  }
+  const entries = [...state.tasks];
+  const index = id => entries.findIndex(([key, item]) => key === id && item.rubricId === task.rubricId);
+  const left = index(before);
+  const right = index(after);
+  let position;
+  removed.fallback = false;
+  if (right >= 0 && left < right) position = right;
+  else if (left >= 0 && right < 0) position = left + 1;
+  else {
+    position = entries.length;
+    removed.fallback = true;
+  }
+  entries.splice(position, 0, [task.id, task]);
+  state.tasks = new Map(entries);
+  return state;
+}
+
+async function recoverTask(current) {
+  updateOffer();
+  if (offer !== current || current.pending || current.button.disabled) return;
+  const hadFocus = document.activeElement === current.button;
+  current.pending = true;
+  current.paused = false;
+  clearTimeout(current.timer);
+  current.button.disabled = true;
+  if (!await saveState(state => insertRemoved(state, current), storageError, undefined,
+    conflictMessage + ' Herlaad de lijst.')) {
+    current.pending = false;
+    updateOffer();
+    if (hadFocus && document.activeElement === document.body) {
+      (current.button.isConnected ? current.button : current.target?.isConnected ? current.target : openSearch).focus();
+    }
+    return;
+  }
+  const { task, fallback } = current;
+  clearOffer();
+  try {
+    renderTasks();
+    const row = list.querySelector(`li[data-id="${task.id}"]`);
+    const visible = row && !row.closest('ul').hidden;
+    const heading = list.querySelector(`[data-rubric-id="${CSS.escape(task.rubricId)}"] .rubric-toggle`);
+    undoStatus.textContent = 'Taak hersteld.' + (fallback ? ' Achteraan geplaatst.' : '') +
+      (visible ? '' : filtered() ? ' Buiten de huidige selectie.' : ' In een ingeklapte rubriek.');
+    (visible ? row.querySelector('.task-edit') : filtered() ? filterFocus() : heading).focus();
+  } catch {
+    // De transactie is al voltooid. Geen tweede invoeging proberen.
+    location.reload();
+  }
 }
 
 function createTaskRow(task, previous, next, orderingDisabled) {
@@ -914,7 +1185,7 @@ function createTaskRow(task, previous, next, orderingDisabled) {
     }
     const hadFocus = document.activeElement === checkbox;
     renderTasks();
-    if (hadFocus) list.querySelector(`li[data-id="${task.id}"] .task-check input`).focus();
+    if (hadFocus) (list.querySelector(`li[data-id="${task.id}"] .task-check input`) ?? filterFocus()).focus();
   });
   text.textContent = task.description;
   checkTarget.append(checkbox);
@@ -938,7 +1209,10 @@ function createTaskRow(task, previous, next, orderingDisabled) {
     activeEdit = { taskId: task.id, draft: task.description, rubricId: task.rubricId,
       day: task.deadline?.slice(0, 10), time: task.deadline?.slice(11) };
     renderTasks();
-    document.querySelector('#edit-task-description').focus();
+    const field = document.querySelector('#edit-task-description');
+    field.focus();
+    field.form.scrollIntoView({ block: 'nearest' });
+    if (field.getBoundingClientRect().top < 0) field.scrollIntoView({ block: 'start' });
   });
   const remove = document.createElement('button');
   const icon = document.createElement('span');
@@ -948,25 +1222,32 @@ function createTaskRow(task, previous, next, orderingDisabled) {
   icon.className = 'trash-icon';
   icon.setAttribute('aria-hidden', 'true');
   remove.append(icon);
+  remove.disabled = activeEdit?.taskId === task.id;
   remove.addEventListener('click', async () => {
-    const nextRow = row.nextElementSibling ?? row.previousElementSibling;
-    if (!await saveState((current) => {
+    if (activeEdit?.taskId === task.id || !row.isConnected) return;
+    const neighbors = [row.nextElementSibling, row.previousElementSibling].filter(Boolean);
+    let removed;
+    if (!await saveState(current => {
+      const item = current.tasks.get(task.id);
+      if (!item) return null;
+      const members = [...current.tasks.values()].filter(t => t.rubricId === item.rubricId);
+      const index = members.indexOf(item);
+      removed = { task: { ...item }, before: members[index - 1]?.id, after: members[index + 1]?.id,
+        name: current.rubrics.find(r => r.id === item.rubricId).name };
       current.tasks.delete(task.id);
       return current;
     })) return;
-    if (activeEdit?.taskId === task.id) activeEdit = null;
     renderTasks();
-    if (nextRow) {
-      list.querySelector(`li[data-id="${nextRow.dataset.id}"] .task-remove`).focus();
-    } else {
-      const plus = list.querySelector(`[data-rubric-id="${CSS.escape(task.rubricId)}"] .task-add:not(:disabled)`);
-      (plus ?? (query.trim() ? searchField : null))?.focus();
-    }
+    const target = neighbors.map(item => list.querySelector(`li[data-id="${item.dataset.id}"] .task-remove:enabled`)).find(Boolean) ||
+      list.querySelector(`[data-rubric-id="${CSS.escape(task.rubricId)}"] .task-add:enabled`) ||
+      filterFocus();
+    target.focus();
+    offerRecovery(removed, target);
   });
   row.dataset.id = task.id;
   row.append(label, edit, remove);
   if (orderingTasks) row.append(createTaskOrderControls(task, previous, next, orderingDisabled));
-  if (activeEdit?.taskId === task.id) row.append(createTaskEditor(task.id));
+
   return row;
 }
 
@@ -1202,7 +1483,7 @@ function finishTaskAdd() {
   clearInputError();
   storageError.hidden = true;
   renderTasks();
-  list.querySelector(`[data-rubric-id="${CSS.escape(rubricId)}"] .task-add`)?.focus();
+  (list.querySelector(`[data-rubric-id="${CSS.escape(rubricId)}"] .task-add`) ?? filterFocus()).focus();
 }
 
 document.querySelector('#cancel-add-task').addEventListener('click', () => {
@@ -1242,16 +1523,17 @@ form.addEventListener('submit', async (event) => {
   const deadline = addDeadline.value();
   let id = nextTaskId;
   if (!await saveState((current) => {
-    while (current.tasks.has(id)) id++;
+    while (current.tasks.has(id) || offer?.task.id === id) id++;
     current.tasks.set(id, { id, description: value, completed: false, rubricId, ...(deadline ? { deadline } : {}) });
-    if (!query.trim()) expandRubric(current, rubricId);
+    if (!filtered()) expandRubric(current, rubricId);
     return current;
   })) return;
   nextTaskId = id + 1;
   description.value = '';
   finishTaskAdd();
-  if (query.trim() && !list.querySelector(`li[data-id="${id}"]`)) {
-    searchStatus.textContent += ' Taak opgeslagen, maar deze valt buiten de zoekresultaten.';
+  if (filtered() && !list.querySelector(`li[data-id="${id}"]`)) {
+    searchStatus.textContent += category
+      ? ' Taak opgeslagen buiten de selectie.' : ' Taak opgeslagen, maar deze valt buiten de zoekresultaten.';
   }
 });
 
@@ -1402,6 +1684,7 @@ backupButton.addEventListener('click', () => {
   backupActions.inert = false;
   backupActions.hidden = false;
   backupDialog.showModal();
+  updateOffer();
 });
 backupDialog.addEventListener('cancel', event => {
   if (restoring) event.preventDefault();
@@ -1410,6 +1693,7 @@ cancelBackup.addEventListener('click', () => backupDialog.close());
 backupDialog.addEventListener('close', () => {
   if (backupDialog.open) return;
   review = null;
+  updateOffer();
   backupButton.focus();
 });
 
@@ -1441,6 +1725,7 @@ async function prepareBackup(file) {
     cancelBackup.focus();
   } catch (error) {
     if (session !== backupSession) return;
+    if (error.message === staleBackup) clearOffer(staleBackup);
     const known = [staleBackup, unsupportedBackup, oversizedBackup];
     backupMessage.textContent = known.includes(error.message) ? error.message :
       readingFile ? invalidBackup : 'Lijst lezen of downloaden mislukt. Controleer de opslag en probeer opnieuw.';
@@ -1457,6 +1742,7 @@ backupFile.addEventListener('change', () => {
   if (file) prepareBackup(file);
 });
 function invalidateReview() {
+  clearOffer(staleBackup);
   review = null;
   backupReview.hidden = true;
   backupMessage.textContent = staleBackup;
@@ -1487,6 +1773,7 @@ document.querySelector('#backup-copy').addEventListener('click', async () => {
 confirmRestore.addEventListener('click', async () => {
   if (!backupDialog.open || !review || saving || backupReview.inert) return;
   restoring = saving = true;
+  list.setAttribute('aria-busy', 'true');
   cancelBackup.disabled = true;
   backupReview.inert = true;
   backupMessage.textContent = 'Terugzetten…';
@@ -1497,8 +1784,11 @@ confirmRestore.addEventListener('click', async () => {
       invalidateReview();
       return;
     }
+    clearOffer();
+    undoStatus.textContent = '';
     adoptState(result.next);
     orderingTasks = false;
+    category = '';
     nextTaskId = 1;
     query = searchField.value = taskPosition.textContent = '';
     searchPanel.hidden = true;
@@ -1520,6 +1810,7 @@ confirmRestore.addEventListener('click', async () => {
     backupMessage.textContent = 'Terugzetten mislukt. Controleer vrije ruimte en opslagrechten. De lijst is ongewijzigd.';
   } finally {
     restoring = saving = false;
+    list.removeAttribute('aria-busy');
     cancelBackup.disabled = false;
     backupReview.inert = false;
   }

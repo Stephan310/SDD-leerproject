@@ -14,7 +14,11 @@
       <button id="toggle-task-ordering" type="button" aria-controls="tasks">Volgorde wijzigen</button>
     </header>
     <div id="daily-view">
-      <p id="deadline-summary" role="status"></p>
+      <p id="deadline-summary" aria-live="polite"></p>
+      <div id="selection" hidden>
+        <span id="active-filter"></span>
+        <button id="show-all" type="button">Alle taken</button>
+      </div>
       <form id="task-form" class="rubric-task-form" novalidate hidden>
         <label for="description">Taakomschrijving</label>
         <div class="entry">
@@ -45,9 +49,9 @@
           <button id="clear-search" type="button">Wissen</button>
           <button id="close-search" type="button">Sluiten</button>
         </div>
-        <p id="search-status" role="status"></p>
         <small id="search-hint" hidden>Rubrieken blijven open en taken ordenen is tijdelijk uitgeschakeld.</small>
       </div>
+      <p id="search-status" role="status"></p>
       <p id="empty">Er zijn nog geen taken.</p>
       <div id="tasks" hidden></div>
       <p id="task-position" class="visually-hidden" role="status"></p>
@@ -56,6 +60,16 @@
       <button id="manage-rubrics" type="button" aria-controls="rubric-management">Rubrieken beheren</button>
       <button id="add-rubric" type="button">Nieuwe rubriek</button>
       <button id="backup" type="button" aria-haspopup="dialog" disabled>Back-up</button>
+    </div>
+    <label class="undo-choice">Hersteltijd na verwijderen
+      <select id="undo-duration" autocomplete="off">
+        <option value="10">10 seconden</option>
+        <option value="100">100 seconden</option>
+      </select>
+    </label>
+    <div id="undo-notice">
+      <p id="undo-status" role="status"></p>
+      <div id="undo-panel" hidden><span id="undo-time"></span></div>
     </div>
     <p id="backup-status" role="status"></p>
     <dialog id="backup-dialog" aria-labelledby="backup-title" aria-describedby="backup-warning">

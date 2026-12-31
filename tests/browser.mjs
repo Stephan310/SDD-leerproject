@@ -205,7 +205,16 @@ function browserActions(doc, wait = waitForStorage) {
       input.value = text;
       input.dispatchEvent(new doc.defaultView.Event('input'));
     };
-    return { doc, add, toggle, remove, tasks, order, chooseOrder, settled, search };
+    const clock = moment => {
+      const win = doc.defaultView;
+      const RealDate = Date;
+      win.Date = class extends RealDate {
+        constructor(...args) { super(...(args.length ? args : [moment])); }
+        static now() { return RealDate.parse(moment); }
+      };
+      win.dispatchEvent(new win.Event('pageshow'));
+    };
+    return { doc, add, toggle, remove, tasks, order, chooseOrder, settled, search, clock };
 }
 
 function rubricSummary(doc) {
@@ -624,6 +633,14 @@ async function checkInterface(width, touch) {
     await inFrame(doc => { doc.body.tabIndex = -1; doc.body.focus(); });
     await key('Tab', 'Tab', 9);
     assert.equal(await inFrame(doc => doc.activeElement.id), 'toggle-task-ordering');
+    for (const category of ['Verlopen', 'Vandaag', 'Morgen']) {
+      await key('Tab', 'Tab', 9);
+      assert.equal(await inFrame(doc => doc.activeElement.dataset.status), category);
+      await key('Enter', 'Enter', 13);
+      assert.equal(await inFrame(doc => doc.activeElement.getAttribute('aria-pressed')), 'true');
+      await key(' ', 'Space', 32);
+      assert.equal(await inFrame(doc => doc.activeElement.getAttribute('aria-pressed')), 'false');
+    }
     await key('Tab', 'Tab', 9);
     assert.equal(await inFrame(doc => doc.activeElement.id), 'task-order');
   }
@@ -748,6 +765,16 @@ async function checkInterface(width, touch) {
   else await key('Enter', 'Enter', 13);
   assert.deepEqual(await rows(), []);
   assert.ok(await noOverflow());
+  if (touch) await tap('#undo');
+  else {
+    await key('Tab', 'Tab', 9);
+    assert.equal(await inFrame(doc => doc.activeElement.id), 'undo');
+    await key('Enter', 'Enter', 13);
+  }
+  assert.deepEqual(await rows(), [{ text: long, checked: false, struck: false }]);
+  assert.equal(await inFrame(doc => doc.activeElement.className), 'task-edit');
+  await inFrame(doc => doc.querySelector('.task-remove').click());
+  await settle();
   console.log(`OK Interface ${width} CSS-pixels, ${touch ? 'aanraking' : 'toetsenbord'} en uitlijning`);
 
   const markup = '<b>Taak & tekst</b>';
@@ -2020,6 +2047,19 @@ async function runBrowserSuite() {
   await checkInterface(320, true);
   await checkMobileMigration();
   await checkDeadlines();
+  await browserCommand('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Amsterdam' });
+  await checkDeadlineRecovery();
+  await checkCombinedRecovery();
+  await checkSelections();
+  await checkOffer();
+  await checkFilteredEditFocus();
+  await checkFormFocus();
+  await checkRecoveryConflicts();
+  await checkRecoveryPosition();
+  await checkRecoveryBackup();
+  await checkFilterActions();
+  await checkRecoveryLayout();
+  await browserCommand('Emulation.setTimezoneOverride', { timezoneId: '' });
   await checkBackups();
   await checkVersionRollback();
 }
@@ -2720,6 +2760,654 @@ async function checkDeadlineLayout(task, state) {
   console.log('OK Deadlineweergave op 320, 360 en 1366 pixels met 0, 1 en 100 per status op 100% en 200%');
 }
 
+// Handmatig vastgelegde referenties uit het goedgekeurde ontwerp, los van de app.
+const work = { id: 'werk', name: 'Werk', color: 'green', collapsed: false };
+const home = { id: 'thuis', name: 'Thuis', color: 'blue', collapsed: false };
+const bel = { id: 7, description: 'Bel', rubricId: 'werk', completed: false, deadline: '2027-04-03' };
+const secondBel = { ...bel, id: 8 };
+const mail = { ...bel, id: 9, description: 'Mail' };
+const reference = {
+  version: 4, revision: 20, initialOrder: 'insertion',
+  rubrics: [{ id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false }, work, home],
+  tasks: [bel, secondBel, mail],
+};
+const deleted = { ...reference, revision: 21, tasks: [bel, mail] };
+const restored = { ...reference, revision: 22 };
+const post = { ...reference, revision: 23, tasks: [bel, secondBel, { ...mail, description: 'Post' }] };
+const competing = { ...reference, revision: 22, tasks: [bel, { ...mail, completed: true }] };
+
+async function checkFormFocus() {
+  await check('T28 validatiefout blijft bij afvinken buiten de treffers', async ({ fixture, inputValue, open }) => {
+    await fixture('write', inputValue);
+    const { doc, clock, toggle } = await open();
+    const get = selector => doc.querySelector(selector);
+    clock('2027-04-03T09:00');
+    get('button[data-status=Vandaag]').click();
+    get('.task-edit').click();
+    get('#edit-date').value = '';
+    get('#edit-time').value = '12:30';
+    get('#edit-time').dispatchEvent(new Event('input', { bubbles: true }));
+    get('.task-editor').requestSubmit();
+    const before = doc.activeElement.id;
+    get('.task-check input').focus();
+    await toggle(0);
+    return [before, doc.activeElement.id, get('#edit-date').getAttribute('aria-invalid'),
+      get('#edit-time').value, get('.task-editor .deadline-fields p').hidden, (await fixture()).tasks[0]];
+  }, ['edit-date', 'edit-date', 'true', '12:30', false, { ...bel, completed: true }], reference);
+
+  await check('T28 klokgrens met toevoegen en focus op een verdwijnende rij', async ({ fixture, inputValue, open }) => {
+    await fixture('write', inputValue);
+    const { doc, clock, search } = await open();
+    clock('2027-04-03T23:59:58');
+    search('bel');
+    doc.querySelector('button[data-status=Vandaag]').click();
+    doc.querySelector('.task-add').click();
+    doc.querySelector('#description').value = 'Concept';
+    doc.querySelector('.task-check input').focus();
+    clock('2027-04-04T00:00:00');
+    return [doc.activeElement.id, doc.activeElement.value, doc.querySelector('#task-search').value, await fixture()];
+  }, ['description', 'Concept', 'bel', reference], reference);
+}
+
+async function checkFilteredEditFocus() {
+  const key = async (key, code, windowsVirtualKeyCode, modifiers = 0) => {
+    const input = { key, code, windowsVirtualKeyCode, modifiers };
+    const text = code === 'Enter' ? '\r' : code === 'Space' ? ' ' : undefined;
+    await browserCommand('Input.dispatchKeyEvent', { ...input, type: text ? 'keyDown' : 'rawKeyDown', text });
+    await browserCommand('Input.dispatchKeyEvent', { ...input, type: 'keyUp' });
+    await evaluate(`(${waitForStorage})()`);
+  };
+  const focus = () => evaluate(`document.activeElement.id ||
+    (document.activeElement.matches('.edit-conflict button') ? document.activeElement.textContent : document.activeElement.tagName)`);
+  const completed = { ...bel, completed: true };
+  const saved = { ...completed, description: 'Andere versie' };
+  const changed = { ...reference, revision: 22, tasks: [saved, secondBel, mail] };
+  const observed = [];
+  for (const method of ['muis', 'spatie']) {
+    await evaluate(`(${fixtureState})('write', ${JSON.stringify(reference)})`);
+    await reloadTab(socket);
+    const point = await evaluate(`(() => {
+      const page = (${browserActions})(document, ${waitForStorage});
+      page.clock('2027-04-03T09:00');
+      document.querySelector('button[data-status=Vandaag]').click();
+      document.querySelector('.task-edit').click();
+      const field = document.activeElement;
+      field.value = 'Mijn concept';
+      field.dispatchEvent(new Event('input'));
+      const check = document.querySelector('.task-check input');
+      if ('${method}' === 'spatie') check.focus();
+      check.scrollIntoView({ block: 'center' });
+      const rect = check.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    })()`);
+    if (method === 'muis') {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await browserCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+      }
+      await evaluate(`(${waitForStorage})()`);
+    } else await key(' ', 'Space', 32);
+    const afterCheck = await focus();
+    assert.deepEqual(await evaluate(`[list.querySelectorAll('li').length, document.querySelector('#edit-task-description').value,
+      !!list.querySelector('.task-editor'), document.querySelector('[aria-pressed=true]').disabled, category]`),
+      [2, 'Mijn concept', false, true, 'Vandaag']);
+    assert.deepEqual(await evaluate(`(${fixtureState})()`), { ...reference, revision: 21, tasks: [completed, secondBel, mail] });
+    await withSecondTab(async ([first, second]) => {
+      await reloadTab(second);
+      await evaluate(`(async () => {
+        document.querySelector('[data-id="7"] .task-edit').click();
+        const field = document.querySelector('#edit-task-description');
+        field.value = 'Andere versie';
+        field.dispatchEvent(new Event('input'));
+        field.form.requestSubmit();
+        await (${waitForStorage})();
+      })()`, second);
+      await browserCommand('Page.bringToFront', {}, first);
+      await evaluate(`document.querySelector('.task-editor-actions [type=submit]').focus()`);
+      await key('Enter', 'Enter', 13);
+      const afterConflict = await focus();
+      observed.push([method, afterCheck, afterConflict]);
+      assert.match(await evaluate("document.querySelector('[data-conflict=stored]').textContent"), /Andere versie/);
+      assert.match(await evaluate("document.querySelector('[data-conflict=draft]').textContent"), /Mijn concept/);
+      assert.deepEqual(await evaluate(`(${fixtureState})()`), changed);
+    });
+  }
+  assert.deepEqual(observed, [
+    ['muis', 'edit-task-description', 'Opgeslagen tekst behouden'],
+    ['spatie', 'edit-task-description', 'Opgeslagen tekst behouden'],
+  ], 'Focus na afvinken en na conflict buiten de treffers');
+  await key('Tab', 'Tab', 9);
+  assert.equal(await focus(), 'Eigen concept opslaan');
+  await key('Tab', 'Tab', 9, 8);
+  assert.equal(await focus(), 'Opgeslagen tekst behouden');
+  await key('Enter', 'Enter', 13);
+  assert.equal(await evaluate('document.activeElement.dataset.status'), 'Vandaag');
+  assert.deepEqual(await evaluate(`(${fixtureState})()`), changed);
+  console.log('OK T28 focus na afvinken en conflict buiten Vandaag, muis, spatie, Tab, Shift+Tab en Enter');
+}
+
+async function checkRecoveryConflicts() {
+  await withSecondTab(async ([first, second]) => {
+    const act = (tab, action) => evaluate(`(async () => {
+      ${action}
+      await (${waitForStorage})();
+    })()`, tab);
+    for (const restoreFirst of [false, true]) {
+      await evaluate(`(${fixtureState})('write', ${JSON.stringify(reference)})`);
+      await reloadTab(first);
+      await act(first, `
+        window.Date = class extends Date {
+          constructor(...args) { super(...(args.length ? args : ['2027-04-03T09:00'])); }
+          static now() { return Date.parse('2027-04-03T09:00'); }
+        };
+        document.querySelector('[data-status="Vandaag"]').click();
+        document.querySelector('[data-id="8"] .task-remove').click();
+      `);
+      await reloadTab(second);
+      assert.equal(await evaluate("document.querySelector('#undo') === null && !category && storedRevision === 21", second), true);
+      const recover = () => act(first, "document.querySelector('#undo').click()");
+      const complete = () => act(second, "document.querySelector('[data-id=\"9\"] input').click()");
+      if (restoreFirst) {
+        await recover();
+        await complete();
+      } else {
+        await complete();
+        await recover();
+        assert.deepEqual(await evaluate("[category, list.querySelectorAll('li').length, !!document.querySelector('#undo')]", first),
+          ['Vandaag', 2, false]);
+      }
+      assert.match(await evaluate("storageError.hidden ? '' : storageError.textContent", restoreFirst ? second : first), /ander tabblad/);
+      const expected = restoreFirst ? restored : competing;
+      await reloadTab(first);
+      assert.deepEqual(await evaluate(`(${fixtureState})()`, first), expected);
+      assert.deepEqual(await evaluate("refreshDeadlines(new Date('2027-04-03T09:00')); [category, !!document.querySelector('#undo'), document.querySelector('#deadline-summary').textContent]", first),
+        ['', false, 'Deadlines t/m morgen Verlopen 0 Vandaag ' + (restoreFirst ? 3 : 1) + ' Morgen 0']);
+    }
+  });
+  console.log('OK T28 twee tabs, beide schrijfvolgordes en herladen');
+
+  for (const fault of ['quota', 'read', 'missing', 'invalid', 'occupied']) {
+    await check('T28 opslagbeveiliging — ' + fault, async ({ open, fixture, inputValue }) => {
+      const { fault, reference } = inputValue;
+      await fixture('write', reference);
+      const { doc, remove, settled } = await open();
+      const win = doc.defaultView;
+      const store = win.IDBObjectStore.prototype;
+      await remove(1);
+      const button = doc.querySelector('#undo');
+      const original = store.put;
+      if (fault === 'quota') store.put = () => { throw new win.DOMException('Vol', 'QuotaExceededError'); };
+      if (fault === 'read') store.get = () => { throw new win.DOMException('Geen toegang', 'SecurityError'); };
+      if (fault === 'missing') await fixture('clear');
+      if (fault === 'invalid') await fixture('write', { version: 4, revision: 21 });
+      if (fault === 'occupied') await fixture('write', { ...reference, revision: 21 });
+      const before = await fixture();
+      button.click();
+      await settled();
+      const same = JSON.stringify(before) === JSON.stringify(await fixture());
+      const message = doc.querySelector('#undo-status').textContent;
+      const result = [same, button.isConnected, /geweigerd/.test(message), doc.querySelector('#task-order').disabled];
+      if (fault === 'quota') {
+        store.put = original;
+        button.click();
+        await settled();
+        result.push(await fixture());
+      }
+      return result;
+    }, fault === 'quota' ? [true, true, false, false, restored] : [true, false, true, fault !== 'occupied'], { fault, reference });
+  }
+}
+
+async function checkOffer() {
+  await check('T28 snelle verwijderingen, mislukte tweede actie en oude knop', async ({ doc, add, remove, fixture, settled }) => {
+    const get = selector => doc.querySelector(selector);
+    await add('A');
+    await add('B');
+    await remove(0);
+    const old = get('#undo');
+    const store = doc.defaultView.IDBObjectStore.prototype;
+    const original = store.put;
+    store.put = () => { throw new Error('vol'); };
+    await remove(0);
+    const result = [old === get('#undo'), (await fixture()).revision];
+    store.put = original;
+    await remove(0);
+    old.click();
+    result.push((await fixture()).tasks.length, doc.activeElement.className);
+    get('#undo').click();
+    await settled();
+    return [...result, (await fixture()).tasks.map(t => t.description), doc.activeElement.className];
+  }, [true, 3, 0, 'task-add', ['B'], 'task-edit']);
+
+  await check('T28 vrije ID blijft gereserveerd', async ({ open, fixture, inputValue }) => {
+    await fixture('write', inputValue);
+    const { doc, remove, add, settled } = await open();
+    await remove(0);
+    await add('Nieuw');
+    doc.querySelector('#undo').click();
+    await settled();
+    return (await fixture()).tasks.map(t => [t.id, t.description, t.completed, 'deadline' in t]);
+  }, [[2, 'Nieuw', false, false], [1, 'Oud', true, false]], {
+    ...reference, tasks: [{ id: 1, description: 'Oud', completed: true, rubricId: 'niet-ingedeeld' }],
+  });
+
+  for (const mode of ['tijdig', 'grens', 'focus', 'aanwijzer', 'achtergrond', 'formulier']) {
+    await check('T28 herstelklok — ' + mode, async ({ doc, add, remove, settled, inputValue, fixture }) => {
+      const win = doc.defaultView;
+      const get = selector => doc.querySelector(selector);
+      let now = 0;
+      win.performance.now = () => now;
+      const long = inputValue === 'focus';
+      if (long) get('#undo-duration').value = '100';
+      await add('A');
+      await remove(0);
+      const button = get('#undo');
+      const result = [];
+      if (long || inputValue === 'aanwijzer') {
+        now = 8000;
+        if (long) button.focus();
+        else get('#undo-notice').dispatchEvent(new win.PointerEvent('pointerenter', { pointerType: 'mouse' }));
+        now = 38000;
+        if (long) get('#task-order').focus();
+        else get('#undo-notice').dispatchEvent(new win.PointerEvent('pointerleave'));
+        await Promise.resolve();
+        result.push(get('#undo-time').textContent);
+      } else if (inputValue === 'formulier') {
+        get('.task-add').click();
+        result.push(button.disabled);
+        get('#cancel-add-task').click();
+        get('#manage-rubrics').click();
+        result.push(button.disabled);
+        get('#manage-rubrics').click();
+      } else if (inputValue === 'achtergrond') {
+        let hidden = true;
+        const wall = win.Date.now();
+        Object.defineProperty(doc, 'hidden', { get: () => hidden });
+        doc.dispatchEvent(new win.Event('visibilitychange'));
+        win.Date.now = () => wall + 11000;
+        hidden = false;
+        doc.dispatchEvent(new win.Event('visibilitychange'));
+      } else now = inputValue === 'tijdig' ? 9999 : 10000;
+      button.click();
+      now = 110000;
+      button.click();
+      await settled();
+      return [...result, (await fixture()).tasks.length, button.isConnected];
+    }, ({ focus: ['92 s'], aanwijzer: ['2 s'], formulier: [true, true] }[mode] ?? [])
+      .concat(['grens', 'achtergrond'].includes(mode) ? 0 : 1, false), mode);
+  }
+}
+
+async function checkSelections() {
+  await check('T28 zoekdoorsnede, inklapstanden, nul, handmatig ordenen en beide wisroutes', async ({ fixture, open, inputValue, reload }) => {
+    await fixture('write', inputValue);
+    const { doc, search } = await open();
+    const get = selector => doc.querySelector(selector);
+    const seen = () => [...doc.querySelectorAll('li')].map(row => row.dataset.id);
+    const button = get('button[data-status="Verlopen"]');
+    get('#toggle-task-ordering').click();
+    button.click();
+    search('werk bel');
+    const result = [seen(), get('.rubric-tasks').hidden, get('.rubric-completed').textContent,
+      get('#toggle-task-ordering').disabled, !!get('.task-grip')];
+    get('button[data-status="Morgen"]').click();
+    result.push(seen(), !!get('.rubric'), get('#search-status').textContent.startsWith('0 '));
+    get('#clear-search').click();
+    result.push(seen(), get('[aria-pressed=true]').dataset.status);
+    button.click();
+    search('bel');
+    button.click();
+    result.push(seen(), get('#task-search').value);
+    button.click();
+    get('#show-all').click();
+    result.push(get('#task-search').value, get('#search-panel').hidden, get('[data-rubric-id=werk] ul').hidden, get('#toggle-task-ordering').disabled);
+    button.click();
+    const page = await reload();
+    return [...result, !page.doc.querySelector('[aria-pressed=true]'), await fixture()];
+  }, [['7'], false, '✓ 0', true, false, [], false, true, [], 'Morgen', ['7', '8'], 'bel', '', true, true, false, true,
+    input()], input());
+
+  function input() {
+    return { ...reference, rubrics: [reference.rubrics[0], { ...work, collapsed: true }, home],
+      tasks: [{ ...bel, deadline: '2000-01-01' }, { ...secondBel, completed: true }, { ...mail, deadline: '2000-01-01' }] };
+  }
+
+  await check('T28 dagwisseling tijdens concept, cursor en mislukte opslag', async ({ fixture, open, inputValue }) => {
+    await fixture('write', inputValue);
+    const { doc, clock, settled } = await open('quota');
+    clock('2027-04-03T23:59:58');
+    const get = selector => doc.querySelector(selector);
+    const today = get('button[data-status=Vandaag]');
+    today.click();
+    get('.task-edit').click();
+    const field = doc.activeElement;
+    field.value = 'Concept';
+    field.dispatchEvent(new Event('input'));
+    field.setSelectionRange(2, 4);
+    clock('2027-04-04T00:00:00');
+    const result = [field === doc.activeElement, field.selectionStart, field.selectionEnd, !!get('#tasks li'), today.textContent];
+    field.form.requestSubmit();
+    await settled();
+    get('#show-all').click();
+    result.push(get('#edit-task-error').hidden, field.value, today.disabled);
+    get('.task-editor-actions button[type=button]').click();
+    return [...result, today.disabled, doc.activeElement === today, !!get('.task-editor'), await fixture()];
+  }, [true, 2, 4, false, 'Vandaag 0', false, 'Concept', true, false, true, false, reference], reference);
+}
+
+async function checkRecoveryPosition() {
+  const d = { ...bel, id: 10, description: 'D' };
+  const b = { ...secondBel, completed: true, deadline: '2027-04-03T08:05' };
+  const moved = task => ({ ...task, rubricId: 'thuis' });
+  for (const [mode, initial, final, revision, fallback] of [
+    ['beide', [bel, b, mail, d], [bel, d, b, mail], 23, false],
+    ['rechts', [bel, b, mail, d], [d, b, mail, moved(bel)], 24, false],
+    ['links', [bel, b, mail, d], [bel, b, d, moved(mail)], 23, false],
+    ['omgekeerd', [bel, b, mail], [mail, bel, b], 23, true],
+    ['geen', [bel, b, mail, d], [d, moved(bel), moved(mail), b], 24, true],
+  ]) {
+    const expected = { ...reference, revision, tasks: final };
+    await check('T28 buurpositie — ' + mode, async ({ fixture, open, inputValue, reload }) => {
+      const { state, mode } = inputValue;
+      await fixture('write', state);
+      const { doc, settled, remove } = await open();
+      const get = selector => doc.querySelector(selector);
+      await remove(1);
+      const move = async id => {
+        get(`[data-id="${id}"] .task-edit`).click();
+        const select = get('#edit-task-rubric');
+        select.value = 'thuis';
+        select.dispatchEvent(new Event('change'));
+        select.form.requestSubmit();
+        await settled();
+      };
+      if (['rechts', 'geen'].includes(mode)) await move(7);
+      if (['links', 'geen'].includes(mode)) await move(9);
+      if (['beide', 'rechts', 'omgekeerd'].includes(mode)) {
+        get('#toggle-task-ordering').click();
+        get(`[data-id="${mode === 'omgekeerd' ? 9 : 10}"] [data-direction=up]`).click();
+        await settled();
+        get('#toggle-task-ordering').click();
+      }
+      get('#undo').click();
+      await settled();
+      const result = [await fixture(), get('#undo-status').textContent.includes('Achteraan')];
+      const page = await reload();
+      return [...result, await fixture(), !!page.doc.querySelector('#undo')];
+    }, [expected, fallback, expected, false], { state: { ...reference, tasks: initial }, mode });
+  }
+  for (const action of ['delete', 'rename']) {
+    await check('T28 rubriek na verwijderen — ' + action, async ({ fixture, open, inputValue }) => {
+      await fixture('write', inputValue.state);
+      const { doc, remove, settled } = await open();
+      const get = selector => doc.querySelector(selector);
+      await remove(1);
+      const button = get('#undo');
+      get('#manage-rubrics').click();
+      get(`[data-rubric-id="werk"] [data-action="${inputValue.action}"]`).click();
+      get('#rubric-name').value = 'Kantoor';
+      get('#save-rubric').click();
+      await settled();
+      get('#manage-rubrics').click();
+      button.click();
+      await settled();
+      return [await fixture(), get('#undo-status').textContent.includes('verwijderd')];
+    }, action === 'rename'
+      ? [{ ...reference, revision: 23, rubrics: [reference.rubrics[0], { ...work, name: 'Kantoor' }, home] }, false]
+      : [{ ...deleted, revision: 22, rubrics: [reference.rubrics[0], home],
+        tasks: deleted.tasks.map(task => ({ ...task, rubricId: 'niet-ingedeeld' })) }, true], { action, state: reference });
+  }
+}
+
+async function checkRecoveryBackup() {
+  const plain = { ...mail };
+  delete plain.deadline;
+  const seed = { ...reference, tasks: [{ ...bel, deadline: '2000-01-01' }, plain] };
+  const file = { formatVersion: 2, order: 'insertion', rubrics: seed.rubrics, tasks: seed.tasks };
+  await check('T28 volledige export, mislukte en geannuleerde import, herstel en vervanging', async ({ fixture, inputValue, open }) => {
+    await fixture('write', inputValue.seed);
+    const { doc, remove, settled } = await open();
+    const win = doc.defaultView;
+    const get = selector => doc.querySelector(selector);
+    get('button[data-status=Verlopen]').click();
+    await remove(0);
+    const result = [await win.backupSnapshot()];
+    get('#backup').click();
+    result.push(get('#undo').disabled);
+    await win.prepareBackup(new win.File(['{}'], 'fout.json'));
+    result.push(!!get('#backup-message').textContent);
+    const source = new win.File([JSON.stringify(inputValue.file)], 'kopie.json');
+    await win.prepareBackup(source);
+    get('#cancel-backup').click();
+    await new Promise(resolve => get('#backup-dialog').addEventListener('close', resolve, { once: true }));
+    get('#undo').click();
+    await settled();
+    result.push(await win.backupSnapshot());
+    await remove(0);
+    const stale = get('#undo');
+    get('#backup').click();
+    await win.prepareBackup(source);
+    get('#confirm-restore').click();
+    await settled();
+    stale.click();
+    await settled();
+    return [...result, !!get('#undo'), get('#selection').hidden, await fixture()];
+  }, [{ ...file, formatVersion: 1, tasks: [plain] }, true, true, file, false, true, { ...seed, revision: 24 }], { seed, file });
+}
+
+async function checkFilterActions() {
+  const seed = { ...reference, rubrics: [reference.rubrics[0], { ...work, collapsed: true }, { ...home, collapsed: true }],
+    tasks: [bel] };
+  await check('T28 toevoegen, verplaatsen, afvinken en heropenen onder Vandaag', async ({ fixture, inputValue, open }) => {
+    await fixture('write', inputValue);
+    const { doc, clock, add, settled, toggle } = await open();
+    const get = selector => doc.querySelector(selector);
+    clock('2027-04-03T09:00');
+    const today = get('button[data-status=Vandaag]');
+    today.click();
+    await add('B', 'werk');
+    const result = [get('#search-status').textContent.includes('buiten')];
+    get('.task-add').click();
+    get('#add-date').value = '2027-04-03';
+    await add('C', 'werk');
+    result.push(today.textContent);
+    get('.task-edit').click();
+    const choice = get('#edit-task-rubric');
+    choice.value = 'thuis';
+    choice.dispatchEvent(new Event('change'));
+    choice.form.requestSubmit();
+    await settled();
+    result.push(doc.activeElement.closest('.rubric').dataset.rubricId);
+    doc.activeElement.click();
+    const day = get('#edit-date');
+    day.value = '2027-04-04';
+    day.dispatchEvent(new Event('input', { bubbles: true }));
+    day.form.requestSubmit();
+    await settled();
+    result.push(doc.activeElement === today);
+    await toggle(0);
+    result.push(today.textContent, !!get('.rubric'));
+    get('#show-all').click();
+    result.push(get('[data-rubric-id=werk] ul').hidden, get('[data-rubric-id=thuis] ul').hidden);
+    get('[data-rubric-id=werk] .rubric-toggle').click();
+    await settled();
+    await toggle(1);
+    return [...result, today.textContent, (await fixture()).tasks.map(t => [t.description, t.rubricId, t.completed])];
+  }, [true, 'Vandaag 2', 'thuis', true, 'Vandaag 0', false, true, true, 'Vandaag 1',
+    [['B', 'werk', false], ['C', 'werk', false], ['Bel', 'thuis', false]]], seed);
+
+  await check('T28 gewijzigde categorie, tijdgrens, zoeken en verborgen herstel', async ({ fixture, open, inputValue }) => {
+    await fixture('write', inputValue);
+    const { doc, clock, search, remove, settled } = await open();
+    clock('2027-04-03T09:59:58');
+    const get = selector => doc.querySelector(selector);
+    const today = get('button[data-status=Vandaag]');
+    today.click();
+    await remove(0);
+    get('button[data-status=Morgen]').click();
+    search('mail');
+    clock('2027-04-03T10:00:01');
+    get('#undo').click();
+    await settled();
+    const result = [!!get('#tasks li'), doc.activeElement.dataset.status, get('#task-search').value,
+      get('#undo-status').textContent.includes('Buiten'), get('button[data-status=Verlopen]').textContent];
+    get('button[data-status=Verlopen]').click();
+    get('#clear-search').click();
+    result.push(get('#tasks li').dataset.id);
+    today.click();
+    clock('2027-04-03T10:00:00.000');
+    result.push(today.textContent);
+    get('.task-edit').focus();
+    clock('2027-04-03T10:00:00.001');
+    return [...result, today.textContent, doc.activeElement === today];
+  }, [false, 'Morgen', 'mail', true, 'Verlopen 1', '7', 'Vandaag 1', 'Vandaag 0', true],
+  { ...reference, tasks: [{ ...bel, deadline: '2027-04-03T10:00' }] });
+}
+
+async function checkRecoveryLayout() {
+  const seed = { ...reference, tasks: [{ ...bel, description: 'LangeTekst'.repeat(30), deadline: '2000-01-01' },
+    { ...secondBel, deadline: '2000-01-01' }] };
+  await evaluate(`(${fixtureState})('write', ${JSON.stringify(seed)})`);
+  await reloadTab(socket);
+  await evaluate(`(async () => {
+    document.querySelector('#undo-duration').value = '100';
+    document.querySelector('button[data-status=Verlopen]').click();
+    await (${browserActions})(document, ${waitForStorage}).remove(0);
+  })()`);
+  for (const width of [320, 360, 1366]) {
+    await browserCommand('Emulation.setDeviceMetricsOverride', { width, height: 900, mobile: false, deviceScaleFactor: 1 });
+    for (const scale of [100, 200]) {
+      const result = await evaluate(`(() => {
+        document.documentElement.style.fontSize = '${scale}%';
+        const buttons = [...document.querySelectorAll('.deadline-counts button, #show-all, #undo, #undo-duration')];
+        return [buttons.length, document.documentElement.scrollWidth <= innerWidth,
+          buttons.every(button => {
+            const rect = button.getBoundingClientRect();
+            return rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth;
+          }), document.querySelector('#undo-status').getAttribute('role'),
+          document.querySelector('#undo-status').scrollWidth <= document.querySelector('#undo-status').clientWidth];
+      })()`);
+      assert.deepEqual(result, [6, true, true, 'status', true], 'T28 ' + width + 'px ' + scale + '%');
+    }
+  }
+  await evaluate("document.documentElement.style.fontSize = ''");
+  await browserCommand('Emulation.clearDeviceMetricsOverride', {});
+  console.log('OK T28 herstelmelding, lange omschrijving, aanraakvlakken en filters op 320/360/1366 bij 100/200%');
+}
+
+async function checkCombinedRecovery() {
+  const allBel = { ...reference, tasks: [bel, secondBel, { ...mail, description: 'Bel thuis' }] };
+  for (const conflict of [false, true]) {
+    const after = { ...deleted, tasks: [bel, allBel.tasks[2]] };
+    const external = { ...after, revision: 22, tasks: [bel, { ...mail, description: 'Gewijzigd' }] };
+    await check('T28 Vandaag en zoektekst na ' + (conflict ? 'conflict' : 'opslagfout'),
+      async ({ fixture, inputValue, open, reload }) => {
+        await fixture('write', inputValue.seed);
+        const { doc, search, remove, settled, clock } = await open();
+        const get = selector => doc.querySelector(selector);
+        clock('2027-04-03T09:00');
+        get('button[data-status=Vandaag]').click();
+        search('bel');
+        await remove(1);
+        if (inputValue.conflict) await fixture('write', inputValue.external);
+        else doc.defaultView.IDBObjectStore.prototype.put = () => { throw new DOMException('Vol', 'QuotaExceededError'); };
+        get('#undo').click();
+        await settled();
+        const result = [get('#storage-error').hidden, get('#task-search').value, get('#search-status').textContent,
+          get('[aria-pressed=true]').textContent, !!get('#undo')];
+        const page = await reload();
+        return [...result, page.doc.querySelector('#selection').hidden, !!page.doc.querySelector('#undo'), await fixture()];
+      }, [false, 'bel', '2 taken gevonden.', 'Vandaag 2', !conflict, true, false, conflict ? external : after],
+      { conflict, seed: allBel, external });
+  }
+  await check('T28 ingeklapte rubriek, gelijke namen, Open taken eerst en focus', async ({ fixture, inputValue, open }) => {
+    await fixture('write', inputValue);
+    const { doc, remove, settled, search } = await open();
+    const get = selector => doc.querySelector(selector);
+    search('Bel');
+    await remove(1);
+    get('#close-search').click();
+    get('#undo').click();
+    await settled();
+    return [doc.activeElement.className, get('[data-rubric-id=werk] ul').hidden, get('#undo-status').textContent.includes('ingeklapte'),
+      [...doc.querySelectorAll('li')].map(row => row.dataset.id), (await fixture()).tasks.map(t => [t.id, t.completed])];
+  }, ['rubric-toggle', true, true, ['7', '8'], [[8, true], [7, false]]],
+  { ...reference, initialOrder: 'open-first', rubrics: [reference.rubrics[0], { ...work, collapsed: true }],
+    tasks: [{ ...secondBel, completed: true }, bel] });
+
+  await check('T28 morgen na hervatten, beheer, hernoemen en terugkeer', async ({ fixture, inputValue, open }) => {
+    await fixture('write', inputValue);
+    const { doc, clock, settled } = await open();
+    const get = selector => doc.querySelector(selector);
+    clock('2027-04-02T23:59:59');
+    get('button[data-status=Morgen]').click();
+    const result = [get('.rubric-name').textContent];
+    clock('2027-04-03T09:00');
+    result.push(!!get('.rubric'), get('[aria-pressed=true]').textContent);
+    get('button[data-status=Vandaag]').click();
+    get('#manage-rubrics').click();
+    get('[data-rubric-id=werk] [data-action=rename]').click();
+    get('#rubric-name').value = 'Kantoor';
+    get('#save-rubric').click();
+    await settled();
+    get('#manage-rubrics').click();
+    return [...result, get('.rubric-name').textContent, get('[aria-pressed=true]').textContent, (await fixture()).rubrics[1].collapsed];
+  }, ['Werk', false, 'Morgen 0', 'Kantoor', 'Vandaag 3', true],
+  { ...reference, rubrics: [reference.rubrics[0], { ...work, collapsed: true }, home] });
+}
+
+async function checkDeadlineRecovery() {
+  for (const [mode, before, after, end] of [
+    ['vandaag', [7, 8, 9], [7, 9], [[7, 8, 9], [0, 3, 0], restored]],
+    ['bel', [7, 8], [7], [[7, 8], [0, 3, 0], restored]],
+    ['bewerken', [7, 8, 9], [7, 9], [[7, 8, 9], [0, 3, 0], post]],
+    ['afbreken', [7, 8, 9], [7, 9], [[7, 9], [0, 2, 0], deleted]],
+    ['middernacht', [7, 8, 9], [7, 9], [[], [3, 0, 0], restored]],
+  ]) {
+    await check('T28 Vandaag en herstel — ' + mode, async ({ open, fixture, inputValue }) => {
+      const { mode, reference } = inputValue;
+      await fixture('write', reference);
+      const { doc, clock, search, remove, settled } = await open();
+      clock(mode === 'middernacht' ? '2027-04-03T23:59:58' : '2027-04-03T09:00');
+      const get = selector => doc.querySelector(selector);
+      const snapshot = async () => [
+        [...doc.querySelectorAll('#tasks li')].map(row => Number(row.dataset.id)),
+        [...doc.querySelectorAll('.deadline-counts button')].map(b => Number(b.textContent.split(' ')[1])),
+        await fixture(), get('[aria-pressed="true"]').dataset.status, get('#search-status').textContent.split(' ')[0],
+      ];
+      get('button[data-status="Vandaag"]').click();
+      if (mode === 'bel') search('bel');
+      const result = [await snapshot()];
+      await remove(1);
+      result.push(await snapshot());
+      if (mode === 'bewerken') {
+        get('[data-id="9"] .task-edit').click();
+        const field = get('#edit-task-description');
+        field.value = 'Post';
+        field.dispatchEvent(new Event('input'));
+        field.form.requestSubmit();
+        await settled();
+      }
+      if (mode === 'afbreken') {
+        const original = doc.defaultView.IDBObjectStore.prototype.put;
+        doc.defaultView.IDBObjectStore.prototype.put = function (...args) {
+          const request = original.apply(this, args);
+          request.addEventListener('success', () => this.transaction.abort());
+          return request;
+        };
+      }
+      if (mode === 'middernacht') clock('2027-04-04T00:00:01');
+      const button = get('#undo');
+      button.click();
+      button.click();
+      await settled();
+      result.push(await snapshot(), !get('#storage-error').hidden);
+      return result;
+    }, [[before, [0, 3, 0], reference, 'Vandaag', String(before.length)],
+      [after, [0, 2, 0], deleted, 'Vandaag', String(after.length)],
+      [...end, 'Vandaag', String(end[0].length)], mode === 'afbreken'], { mode, reference });
+  }
+}
+
 async function checkDeadlines() {
   const base = { id: 'niet-ingedeeld', name: 'Niet ingedeeld', color: 'gray', collapsed: false };
   const a = { id: 1, description: 'A', completed: false, rubricId: base.id };
@@ -3396,10 +4084,12 @@ async function checkVersionRollback() {
   const previousCommit = '3e6837f';
   const assets = [['/', 'index.html', 'text/html'], ['/app.js', 'app.js', 'text/javascript'], ['/style.css', 'style.css', 'text/css']];
   const root = new URL('../', import.meta.url);
-  const versions = await Promise.all(['previous', 'rubrics', 'beforeBackup', 'beforeDeadlines'].map(async (version) =>
+  const versions = await Promise.all(['previous', 'rubrics', 'beforeBackup', 'beforeDeadlines', 'beforeT28'].map(async (version) =>
     new Map(await Promise.all(assets.map(async ([path, file, contentType]) => [path, {
       contentType,
-      body: version === 'beforeDeadlines'
+      body: version === 'beforeT28'
+        ? execFileSync('git', ['show', `f38c2b8:app/${file}`], { cwd: root })
+        : version === 'beforeDeadlines'
         ? execFileSync('git', ['show', `24c1852:app/${file}`], { cwd: root })
         : version === 'beforeBackup'
         ? execFileSync('git', ['show', `9cf3421:app/${file}`], { cwd: root })
@@ -3567,6 +4257,24 @@ async function checkVersionRollback() {
         }
       });
     }
+    // De v4-herstelbasis leest het nieuwe record op dezelfde origin zonder conversie.
+    await openVersion(1);
+    await evaluate(`(${fixtureState})('write', ${JSON.stringify(reference)})`);
+    await openVersion(1);
+    await evaluate(`(async () => {
+      await (${browserActions})(document, ${waitForStorage}).remove(1);
+      document.querySelector('#undo').click();
+      await (${waitForStorage})();
+    })()`);
+    const exportAfterUndo = await evaluate('backupSnapshot()');
+    assert.deepEqual(exportAfterUndo, { formatVersion: 2, order: 'insertion', rubrics: reference.rubrics, tasks: reference.tasks });
+    for (const index of [4, 1]) {
+      await openVersion(index);
+      assert.deepEqual(await evaluate(`(${fixtureState})()`), { ...reference, revision: 22 });
+      assert.deepEqual(await evaluate('backupSnapshot()'), exportAfterUndo);
+      assert.equal(await evaluate("!!document.querySelector('#undo')"), false);
+    }
+    console.log('OK T28 herstelplan via f38c2b8 en terug met identieke opslag en export');
     console.log('OK Open tabblad 24c1852 bij vaste en uitgestelde voorkeur');
     console.log(`OK Versiewissel met ${previousCommit} op één testadres: oude opslag intact, eigen taak en indeling hersteld`);
   } finally {
