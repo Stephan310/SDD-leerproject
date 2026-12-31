@@ -23,6 +23,12 @@
 ## 4. T28c Integratie en regressie
 
 - [x] 4.1 Automatiseer alle rijen van de referentietabel en de gezamenlijke deltascenario’s. Controleer 3 → 2 → 3, gewijzigde zoektekst en categorie, verborgen herstel, grenspassage, opslagfout en externe wijziging op scherm en in opslag.
-- [ ] 4.2 Controleer tikvlakken, lange tekst, contrast, toetsenbordvolgorde, schermlezermeldingen en focus bij 320, 360 en 1366 CSS-pixels en 200% tekst. Leg afzonderlijk de praktijkproef met Stephan op Samsung en laptop vast.
+- [x] 4.2 Controleer tikvlakken, lange tekst, contrast, toetsenbordvolgorde, schermlezermeldingen en focus bij 320, 360 en 1366 CSS-pixels en 200% tekst. Leg afzonderlijk de praktijkproef met Stephan op Samsung en laptop vast.
 - [x] 4.3 Documenteer selectie, hersteltermijn, weigeringen en beperkingen in README.md. Beproef het herstelplan met synthetische kopieën in een apart profiel en vergelijk na heropenen de volledige inhoud.
-- [ ] 4.4 Draai JavaScript-syntaxis, beide strikte OpenSpec-controles en de volledige browsersuite met Git-historie volgens AGENTS.md. Verifieer alle eisen tegen diff en logs, inclusief versieovergang en Edge op Windows. Onderzoek afwijkingen en leg onafhankelijke beoordeling en praktijkbewijs vast vóór verdere vrijgavestappen.
+- [x] 4.4 Draai JavaScript-syntaxis, beide strikte OpenSpec-controles en de volledige browsersuite met Git-historie volgens AGENTS.md. Verifieer alle eisen tegen diff en logs, inclusief versieovergang en Edge op Windows. Onderzoek afwijkingen en leg onafhankelijke beoordeling en praktijkbewijs vast vóór verdere vrijgavestappen.
+
+## Bewijs voor 4.2 en 4.4 op 31 december 2026
+
+Stephan bevestigde in ChatGPT alle twaalf proeven op Samsung, laptop en met schermlezer zonder aanvullende opmerkingen. ChatGPT beoordeelde de twee focuscorrecties onafhankelijk opnieuw, testte beide routes met succes en bevestigde dat HTML, CSS en JavaScript van de preview exact overeenkwamen met [de geteste herstelcommit c9f1694e70f13d2d639f7e7b8ca1cb5851c50167](https://github.com/Stephan310/SDD-leerproject/commit/c9f1694e70f13d2d639f7e7b8ca1cb5851c50167). Er bleven geen blokkerende bevindingen over.
+
+De [registratie bij PR #12](https://github.com/Stephan310/SDD-leerproject/pull/12#issuecomment-8248964785) bevat de via de vervolgopdracht doorgegeven resultaten per proef en de preview. De praktijkproeven vullen de simulaties op 320, 360 en 1366 CSS-pixels met 100% en 200% tekst en de [geslaagde controles inclusief Edge op Windows](https://github.com/Stephan310/SDD-leerproject/actions/runs/52727229877) aan. De eindcommit vereist nog onafhankelijke controle en persoonlijke vrijgave door Stephan.
